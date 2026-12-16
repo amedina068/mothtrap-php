@@ -1,0 +1,301 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Rustybar\Transport;
+
+use Closure;
+use Rustybar\Http\CurlClient;
+use Rustybar\Http\HttpClientInterface;
+use Rustybar\Http\HttpResponse;
+use Rustybar\Http\NetworkException;
+use Rustybar\Http\StreamClient;
+use Rustybar\Options;
+use Rustybar\SdkLogger;
+use Rustybar\Time;
+use Rustybar\Version;
+
+/**
+ * Sends batches to POST /api/ingest/v1/batch and obeys the answers of
+ * PROTOCOL.md, sections 6 and 7: the retry rules, Retry-After,
+ * Rustybar-Rate-Limits, the split on 413 and the turn-off state.
+ */
+final class HttpTransport implements TransportInterface
+{
+    public const MAX_ITEMS = 100;
+
+    public const MAX_BATCH_BYTES = 5 * 1024 * 1024;
+
+    public const GZIP_OVER = 1024;
+
+    private const TURN_OFF_STATUSES = [401, 403, 404, 405];
+
+    private const RETRY_STATUSES = [408, 500, 502, 503, 504];
+
+    private readonly HttpClientInterface $http;
+
+    /** @var Closure(float): void */
+    private readonly Closure $sleep;
+
+    /**
+     * @param  (Closure(float): void)|null  $sleep  Waits a number of seconds. Tests replace it.
+     */
+    public function __construct(
+        private readonly Options $options,
+        private readonly SendState $state,
+        private readonly SdkLogger $logger,
+        ?HttpClientInterface $http = null,
+        ?Closure $sleep = null,
+    ) {
+        $this->http = $http ?? (function_exists('curl_init') ? new CurlClient() : new StreamClient());
+        $this->sleep = $sleep ?? static function (float $seconds): void {
+            if ($seconds > 0) {
+                usleep((int) round($seconds * 1_000_000));
+            }
+        };
+    }
+
+    public function endpoint(): string
+    {
+        return rtrim((string) $this->options->url, '/') . '/api/ingest/v1/batch';
+    }
+
+    public function send(array $items, array $sdk): array
+    {
+        try {
+            $reason = $this->state->disabledReason();
+            if ($reason !== null) {
+                return [];
+            }
+            $ready = [];
+            foreach ($items as $item) {
+                if ($this->state->isBlocked($item['type'])) {
+                    $this->state->countDropped($item['type']);
+
+                    continue;
+                }
+                $ready[] = $item;
+            }
+            $results = [];
+            foreach ($this->chunks($ready) as $chunk) {
+                if ($this->state->disabledReason() !== null) {
+                    break;
+                }
+                array_push($results, ...$this->sendBatch($chunk, $sdk, true));
+            }
+
+            return $results;
+        } catch (\Throwable $error) {
+            $this->logger->error('The transport failed: ' . $error->getMessage());
+
+            return [];
+        }
+    }
+
+    /**
+     * Splits the items into batches of 100 items and 5 MiB of JSON or less.
+     *
+     * @param  list<array{type: string, id: string, data: array<mixed>}>  $items
+     * @return list<list<array{type: string, id: string, data: array<mixed>}>>
+     */
+    private function chunks(array $items): array
+    {
+        $chunks = [];
+        $current = [];
+        $bytes = 0;
+        foreach ($items as $item) {
+            $size = strlen((string) json_encode($item, JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR));
+            if ($current !== [] && (count($current) >= self::MAX_ITEMS || $bytes + $size > self::MAX_BATCH_BYTES)) {
+                $chunks[] = $current;
+                $current = [];
+                $bytes = 0;
+            }
+            $current[] = $item;
+            $bytes += $size;
+        }
+        if ($current !== []) {
+            $chunks[] = $current;
+        }
+
+        return $chunks;
+    }
+
+    /**
+     * @param  list<array{type: string, id: string, data: array<mixed>}>  $items
+     * @param  array<string, mixed>  $sdk
+     * @return list<SendResult>
+     */
+    private function sendBatch(array $items, array $sdk, bool $canSplit): array
+    {
+        $ids = array_map(static fn(array $item): string => $item['id'], $items);
+        $retries = $this->options->effectiveMode() === 'worker' ? $this->options->maxRetries : 0;
+        $attempt = 0;
+
+        while (true) {
+            $attempt++;
+            $body = (string) json_encode(
+                ['sent_at' => Time::format(microtime(true)), 'sdk' => $sdk, 'items' => $items],
+                JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR,
+            );
+            $headers = [
+                'Authorization' => 'Bearer ' . $this->options->key,
+                'Content-Type' => 'application/json',
+                'Rustybar-Protocol' => Version::PROTOCOL,
+                'User-Agent' => (is_string($sdk['name'] ?? null) ? $sdk['name'] : Version::SDK_NAME) . '/' . (is_string($sdk['version'] ?? null) ? $sdk['version'] : Version::SDK_VERSION),
+            ];
+            if ($this->options->compress && strlen($body) > self::GZIP_OVER && function_exists('gzencode')) {
+                $compressed = gzencode($body, 6);
+                if ($compressed !== false) {
+                    $body = $compressed;
+                    $headers['Content-Encoding'] = 'gzip';
+                }
+            }
+
+            try {
+                $response = $this->http->post($this->endpoint(), $headers, $body, $this->options->timeout, $this->options->connectTimeout);
+            } catch (NetworkException $error) {
+                if ($attempt <= $retries) {
+                    ($this->sleep)($this->backoff($attempt));
+
+                    continue;
+                }
+                $this->logger->error('The batch did not reach the server: ' . $error->getMessage());
+
+                return [new SendResult(null, 'network_error', $error->getMessage(), ids: $ids, attempts: $attempt)];
+            }
+
+            $json = $response->json();
+            $error = is_array($json['error'] ?? null) ? $json['error'] : [];
+            $code = is_string($error['code'] ?? null) ? $error['code'] : null;
+            $message = is_string($error['message'] ?? null) ? $error['message'] : null;
+            $status = $response->status;
+
+            if ($status === 202 || $status === 422) {
+                $this->state->applyRateLimitHeader($response->header('rustybar-rate-limits'));
+
+                return [$this->result($response, $json, $code, $message, $ids, $attempt)];
+            }
+
+            if ($status === 429) {
+                $wait = self::retryAfter($response->header('retry-after')) ?? 60.0;
+                if (! $this->state->applyRateLimitHeader($response->header('rustybar-rate-limits'))) {
+                    $this->state->block([], $wait);
+                }
+                if ($attempt <= $retries && $wait <= $this->options->maxRetryWait) {
+                    ($this->sleep)($wait);
+
+                    continue;
+                }
+
+                return [new SendResult($status, $code ?? 'rate_limited', $message, ids: $ids, attempts: $attempt)];
+            }
+
+            if (in_array($status, self::RETRY_STATUSES, true)) {
+                if ($attempt <= $retries) {
+                    $wait = self::retryAfter($response->header('retry-after'));
+                    ($this->sleep)($wait !== null ? min($wait, $this->options->maxRetryWait) : $this->backoff($attempt));
+
+                    continue;
+                }
+                $this->logger->error(sprintf('The server answered %d %s. The SDK dropped the batch.', $status, $code ?? ''));
+
+                return [new SendResult($status, $code, $message, ids: $ids, attempts: $attempt)];
+            }
+
+            if (($status === 413 || $code === 'too_many_items') && $canSplit && count($items) > 1) {
+                $half = intdiv(count($items), 2);
+                $first = new SendResult($status, $code, $message, ids: $ids, attempts: $attempt);
+
+                return [
+                    $first,
+                    ...$this->sendBatch(array_slice($items, 0, $half), $sdk, false),
+                    ...$this->sendBatch(array_slice($items, $half), $sdk, false),
+                ];
+            }
+
+            if (in_array($status, self::TURN_OFF_STATUSES, true)) {
+                $this->state->disable($code ?? (string) $status);
+                $this->logger->error(self::turnOffMessage($status, $code, $message));
+
+                return [new SendResult($status, $code, $message, ids: $ids, attempts: $attempt)];
+            }
+
+            $this->logger->error(sprintf(
+                'The server answered %d%s. The SDK dropped the batch.',
+                $status,
+                $code !== null ? ' ' . $code : ($json === null ? ' with a body that is not JSON' : ''),
+            ));
+
+            return [new SendResult($status, $code, $message, ids: $ids, attempts: $attempt)];
+        }
+    }
+
+    /**
+     * @param  array<string, mixed>|null  $json
+     * @param  list<string>  $ids
+     */
+    private function result(HttpResponse $response, ?array $json, ?string $code, ?string $message, array $ids, int $attempt): SendResult
+    {
+        $items = [];
+        if (is_array($json['items'] ?? null)) {
+            foreach ($json['items'] as $item) {
+                if (is_array($item)) {
+                    /** @var array<string, mixed> $item */
+                    $items[] = $item;
+                }
+            }
+        }
+        $projectId = is_int($json['project_id'] ?? null) ? $json['project_id'] : null;
+
+        return new SendResult($response->status, $code, $message, $items, $projectId, $ids, $attempt);
+    }
+
+    /**
+     * Full jitter: a random wait between 0 and 1, 2, 4 ... seconds, at most 60.
+     */
+    private function backoff(int $attempt): float
+    {
+        $max = min(60.0, 2 ** ($attempt - 1));
+
+        return random_int(0, (int) ($max * 1000)) / 1000;
+    }
+
+    /**
+     * Reads Retry-After: whole seconds, or an HTTP date.
+     */
+    public static function retryAfter(?string $value): ?float
+    {
+        if ($value === null || trim($value) === '') {
+            return null;
+        }
+        $value = trim($value);
+        if (is_numeric($value)) {
+            return max(0.0, (float) $value);
+        }
+        $time = strtotime($value);
+
+        return $time === false ? null : max(0.0, (float) ($time - time()));
+    }
+
+    private static function turnOffMessage(int $status, ?string $code, ?string $message): string
+    {
+        $fix = match ($code) {
+            'missing_key', 'malformed_key' => 'Set the key option (RUSTYBAR_KEY) to the server key of the project. A server key starts with rbs_.',
+            'invalid_key' => 'Copy the current server key from the Keys page of the project.',
+            'key_disabled' => 'Turn the key on in the Keys page, or use another key.',
+            'key_in_query' => 'Send the server key in the Authorization header.',
+            'server_key_in_browser' => 'Use the browser key (rbp_) in the front end.',
+            'unknown_version' => 'The rustybar server is older than v0.4.0. Upgrade the server.',
+            null => $status === 404 ? 'The rustybar server is older than v0.4.0, or the URL is wrong.' : 'Read the answer of the server.',
+            default => 'Read the answer of the server.',
+        };
+
+        return sprintf(
+            'The server refused the batch with %d %s%s. The SDK sends nothing more for 10 minutes. %s',
+            $status,
+            $code ?? '',
+            $message !== null ? ' (' . $message . ')' : '',
+            $fix,
+        );
+    }
+}

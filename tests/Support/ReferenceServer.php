@@ -1,0 +1,126 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Rustybar\Tests\Support;
+
+use PHPUnit\Framework\Assert;
+
+/**
+ * Starts the reference ingest server of contract/server in a Node process.
+ */
+final class ReferenceServer
+{
+    public const SERVER_KEY = 'rbs_0123456789abcdef0123456789abcdef';
+
+    public const BROWSER_KEY = 'rbp_fedcba9876543210fedcba9876543210';
+
+    public const DISABLED_SERVER_KEY = 'rbs_dddddddddddddddddddddddddddddddd';
+
+    /** @var resource|null */
+    private static $process = null;
+
+    /** @var array<int, resource> */
+    private static array $pipes = [];
+
+    private static ?string $url = null;
+
+    public static function contractDir(): ?string
+    {
+        $dir = realpath(__DIR__ . '/../../../../contract');
+
+        return $dir !== false && is_dir($dir . '/node_modules/ajv') ? $dir : null;
+    }
+
+    /**
+     * Returns the URL of the server. Skips the test when Node or the
+     * dependencies of contract/ are missing.
+     */
+    public static function url(): string
+    {
+        if (self::$url !== null) {
+            return self::$url;
+        }
+        $dir = self::contractDir();
+        if ($dir === null) {
+            Assert::markTestSkipped('Run "npm ci" in contract/ to start the reference server.');
+        }
+        $process = proc_open(['node', $dir . '/server/cli.mjs', '--port', '0'], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+        if (! is_resource($process)) {
+            Assert::markTestSkipped('Node is not available.');
+        }
+        self::$process = $process;
+        self::$pipes = $pipes;
+        $line = fgets($pipes[1]);
+        $data = is_string($line) ? json_decode($line, true) : null;
+        if (! is_array($data) || ! is_string($data['url'] ?? null)) {
+            Assert::fail('The reference server did not start: ' . stream_get_contents($pipes[2]));
+        }
+        register_shutdown_function(static function (): void {
+            if (is_resource(self::$process)) {
+                proc_terminate(self::$process);
+            }
+        });
+
+        return self::$url = $data['url'];
+    }
+
+    public static function reset(): void
+    {
+        self::control('reset', []);
+    }
+
+    /**
+     * @param  array<string, mixed>  $config
+     */
+    public static function configure(array $config): void
+    {
+        self::control('config', $config);
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $faults
+     */
+    public static function faults(array $faults): void
+    {
+        self::control('faults', $faults);
+    }
+
+    /**
+     * @return list<array<string, mixed>>
+     */
+    public static function requests(): array
+    {
+        /** @var list<array<string, mixed>> */
+        return self::get('requests');
+    }
+
+    /**
+     * @return list<array<string, mixed>>
+     */
+    public static function events(): array
+    {
+        /** @var list<array<string, mixed>> */
+        return self::get('events');
+    }
+
+    /**
+     * @return array<mixed>
+     */
+    private static function get(string $path): array
+    {
+        $body = file_get_contents(self::url() . '/__control/' . $path);
+        $data = json_decode((string) $body, true);
+
+        return is_array($data) ? $data : [];
+    }
+
+    /**
+     * @param  array<mixed>  $body
+     */
+    private static function control(string $path, array $body): void
+    {
+        $context = stream_context_create(['http' => ['method' => 'POST', 'header' => 'Content-Type: application/json', 'content' => json_encode($body === [] ? new \stdClass() : $body)]]);
+        file_get_contents(self::url() . '/__control/' . $path, false, $context);
+    }
+}

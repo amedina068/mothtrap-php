@@ -1,0 +1,400 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Rustybar;
+
+use Closure;
+use Composer\Autoload\ClassLoader;
+use InvalidArgumentException;
+use ReflectionClass;
+use Rustybar\Http\HttpClientInterface;
+use Rustybar\Transport\StateStoreInterface;
+use Rustybar\Transport\TransportInterface;
+
+/**
+ * The options of the SDK. README.md lists each option.
+ *
+ * @phpstan-type BeforeSend Closure(array<mixed>, ?\Throwable): (array<mixed>|null)
+ * @phpstan-type BeforeBreadcrumb Closure(array<string, mixed>): (array<string, mixed>|null)
+ */
+final class Options
+{
+    public const DEFAULT_HEADERS = [
+        'Accept', 'Accept-Language', 'Content-Type', 'Content-Length', 'Host', 'Origin',
+        'Referer', 'User-Agent', 'X-Request-Id', 'X-Forwarded-For',
+    ];
+
+    public const REQUEST_BODY_POLICIES = ['never', 'small', 'always'];
+
+    public const MODES = ['auto', 'request', 'worker'];
+
+    public readonly ?string $url;
+
+    public readonly ?string $key;
+
+    public readonly bool $enabled;
+
+    public readonly string $environment;
+
+    public readonly ?string $release;
+
+    public readonly ?string $dist;
+
+    public readonly ?string $serverName;
+
+    public readonly float $sampleRate;
+
+    /** @var BeforeSend|null */
+    public readonly ?Closure $beforeSend;
+
+    /** @var BeforeBreadcrumb|null */
+    public readonly ?Closure $beforeBreadcrumb;
+
+    /** @var list<class-string> */
+    public readonly array $ignoreExceptions;
+
+    public readonly int $maxBreadcrumbs;
+
+    public readonly bool $sendUserEmail;
+
+    public readonly bool $sendUserIp;
+
+    public readonly bool $sendUserName;
+
+    public readonly bool $collectRequest;
+
+    /** @var list<string> */
+    public readonly array $inAppInclude;
+
+    /** @var list<string> */
+    public readonly array $inAppExclude;
+
+    public readonly int $contextLines;
+
+    public readonly bool $includeFrameVars;
+
+    public readonly bool $attachStacktrace;
+
+    public readonly string $requestBody;
+
+    /** @var list<string> */
+    public readonly array $requestHeaders;
+
+    public readonly float $timeout;
+
+    public readonly float $connectTimeout;
+
+    public readonly string $mode;
+
+    public readonly int $maxRetries;
+
+    public readonly float $maxRetryWait;
+
+    public readonly bool $compress;
+
+    public readonly ?string $projectRoot;
+
+    public readonly bool $scrub;
+
+    /** @var list<string> */
+    public readonly array $scrubFields;
+
+    public readonly bool $registerErrorHandlers;
+
+    public readonly int $errorTypes;
+
+    public readonly int $captureErrorTypes;
+
+    public readonly bool $flushAfterResponse;
+
+    public readonly ?TransportInterface $transport;
+
+    public readonly ?HttpClientInterface $httpClient;
+
+    public readonly ?StateStoreInterface $stateStore;
+
+    /** @var (Closure(string): void)|null */
+    public readonly ?Closure $logger;
+
+    /** @var array{name: string, version: string, integrations: list<string>, packages: list<array{name: string, version: string}>} */
+    public readonly array $sdk;
+
+    /**
+     * @param  array<string, mixed>  $options
+     */
+    public function __construct(array $options = [])
+    {
+        $known = [
+            'url', 'key', 'enabled', 'environment', 'release', 'dist', 'server_name', 'sample_rate',
+            'before_send', 'before_breadcrumb', 'ignore_exceptions', 'max_breadcrumbs',
+            'send_user_email', 'send_user_ip', 'in_app_include', 'in_app_exclude', 'context_lines',
+            'include_frame_vars', 'attach_stacktrace', 'request_body', 'request_headers', 'timeout',
+            'connect_timeout', 'mode', 'max_retries', 'max_retry_wait', 'compress', 'project_root',
+            'scrub', 'scrub_fields', 'register_error_handlers', 'error_types', 'capture_error_types',
+            'flush_after_response', 'transport', 'http_client', 'state_store', 'logger', 'sdk',
+            'send_user_name', 'collect_request',
+        ];
+        $unknown = array_diff(array_keys($options), $known);
+        if ($unknown !== []) {
+            throw new InvalidArgumentException('Unknown rustybar options: ' . implode(', ', $unknown) . '.');
+        }
+
+        $this->url = self::optionalString($options, 'url', self::env('RUSTYBAR_URL'));
+        $this->key = self::optionalString($options, 'key', self::env('RUSTYBAR_KEY'));
+        $this->enabled = self::bool($options, 'enabled', true);
+        $this->environment = self::optionalString($options, 'environment', self::env('RUSTYBAR_ENVIRONMENT')) ?? 'production';
+        $this->projectRoot = self::optionalString($options, 'project_root', self::guessProjectRoot());
+        $this->release = array_key_exists('release', $options)
+            ? self::optionalString($options, 'release', null)
+            : Release::detect($this->projectRoot);
+        $this->dist = self::optionalString($options, 'dist', null);
+        $hostname = gethostname();
+        $this->serverName = self::optionalString($options, 'server_name', $hostname === false ? null : $hostname);
+        $this->sampleRate = max(0.0, min(1.0, self::float($options, 'sample_rate', 1.0)));
+        $this->beforeSend = self::closure($options, 'before_send');
+        $this->beforeBreadcrumb = self::closure($options, 'before_breadcrumb');
+        /** @var list<class-string> $ignore */
+        $ignore = self::stringList($options, 'ignore_exceptions');
+        $this->ignoreExceptions = $ignore;
+        $this->maxBreadcrumbs = max(0, min(100, self::int($options, 'max_breadcrumbs', 50)));
+        $this->sendUserEmail = self::bool($options, 'send_user_email', false);
+        $this->sendUserIp = self::bool($options, 'send_user_ip', false);
+        $this->sendUserName = self::bool($options, 'send_user_name', false);
+        $this->collectRequest = self::bool($options, 'collect_request', true);
+        $this->inAppInclude = self::stringList($options, 'in_app_include');
+        $this->inAppExclude = self::stringList($options, 'in_app_exclude');
+        $this->contextLines = max(0, min(5, self::int($options, 'context_lines', 5)));
+        $this->includeFrameVars = self::bool($options, 'include_frame_vars', false);
+        $this->attachStacktrace = self::bool($options, 'attach_stacktrace', false);
+        $requestBody = self::optionalString($options, 'request_body', 'never') ?? 'never';
+        if (! in_array($requestBody, self::REQUEST_BODY_POLICIES, true)) {
+            throw new InvalidArgumentException('The option request_body must be never, small or always.');
+        }
+        $this->requestBody = $requestBody;
+        $this->requestHeaders = self::stringList($options, 'request_headers');
+        $this->timeout = self::float($options, 'timeout', 2.0);
+        $this->connectTimeout = self::float($options, 'connect_timeout', 1.0);
+        $mode = self::optionalString($options, 'mode', 'auto') ?? 'auto';
+        if (! in_array($mode, self::MODES, true)) {
+            throw new InvalidArgumentException('The option mode must be auto, request or worker.');
+        }
+        $this->mode = $mode;
+        $this->maxRetries = max(0, self::int($options, 'max_retries', 3));
+        $this->maxRetryWait = self::float($options, 'max_retry_wait', 10.0);
+        $this->compress = self::bool($options, 'compress', true);
+        $this->scrub = self::bool($options, 'scrub', true);
+        $this->scrubFields = self::stringList($options, 'scrub_fields');
+        $this->registerErrorHandlers = self::bool($options, 'register_error_handlers', true);
+        $this->errorTypes = self::int($options, 'error_types', E_ALL);
+        $this->captureErrorTypes = self::int($options, 'capture_error_types', 0);
+        $this->flushAfterResponse = self::bool($options, 'flush_after_response', true);
+        $this->transport = self::instance($options, 'transport', TransportInterface::class);
+        $this->httpClient = self::instance($options, 'http_client', HttpClientInterface::class);
+        $this->stateStore = self::instance($options, 'state_store', StateStoreInterface::class);
+        /** @var (Closure(string): void)|null $logger */
+        $logger = self::closure($options, 'logger');
+        $this->logger = $logger;
+        $this->sdk = self::sdk($options['sdk'] ?? []);
+    }
+
+    /**
+     * The effective mode: "request" sends one time with no retry, "worker"
+     * retries and sends in batches.
+     */
+    public function effectiveMode(): string
+    {
+        if ($this->mode !== 'auto') {
+            return $this->mode;
+        }
+
+        return in_array(PHP_SAPI, ['cli', 'phpdbg', 'embed'], true) ? 'worker' : 'request';
+    }
+
+    /**
+     * The header names that the SDK sends, in lowercase.
+     *
+     * @return list<string>
+     */
+    public function allowedHeaders(): array
+    {
+        return array_values(array_unique(array_map(
+            'strtolower',
+            [...self::DEFAULT_HEADERS, ...$this->requestHeaders],
+        )));
+    }
+
+    private static function env(string $name): ?string
+    {
+        $value = getenv($name);
+
+        return is_string($value) && $value !== '' ? $value : null;
+    }
+
+    private static function guessProjectRoot(): ?string
+    {
+        if (! class_exists(ClassLoader::class)) {
+            return null;
+        }
+        $file = (new ReflectionClass(ClassLoader::class))->getFileName();
+        if ($file === false) {
+            return null;
+        }
+        // vendor/composer/ClassLoader.php: the root is two folders up from vendor.
+        $root = dirname($file, 3);
+
+        return is_dir($root) ? $root : null;
+    }
+
+    /**
+     * @param  array<string, mixed>  $options
+     */
+    private static function optionalString(array $options, string $name, ?string $default): ?string
+    {
+        if (! array_key_exists($name, $options)) {
+            return $default;
+        }
+        $value = $options[$name];
+        if ($value === null) {
+            return null;
+        }
+        if (! is_scalar($value)) {
+            throw new InvalidArgumentException("The option {$name} must be a string.");
+        }
+        $value = trim((string) $value);
+
+        return $value === '' ? null : $value;
+    }
+
+    /**
+     * @param  array<string, mixed>  $options
+     */
+    private static function bool(array $options, string $name, bool $default): bool
+    {
+        $value = $options[$name] ?? $default;
+        if (is_string($value)) {
+            return filter_var($value, FILTER_VALIDATE_BOOLEAN);
+        }
+
+        return (bool) $value;
+    }
+
+    /**
+     * @param  array<string, mixed>  $options
+     */
+    private static function int(array $options, string $name, int $default): int
+    {
+        $value = $options[$name] ?? $default;
+        if (! is_numeric($value)) {
+            throw new InvalidArgumentException("The option {$name} must be a number.");
+        }
+
+        return (int) $value;
+    }
+
+    /**
+     * @param  array<string, mixed>  $options
+     */
+    private static function float(array $options, string $name, float $default): float
+    {
+        $value = $options[$name] ?? $default;
+        if (! is_numeric($value)) {
+            throw new InvalidArgumentException("The option {$name} must be a number.");
+        }
+
+        return (float) $value;
+    }
+
+    /**
+     * @param  array<string, mixed>  $options
+     * @return list<string>
+     */
+    private static function stringList(array $options, string $name): array
+    {
+        $value = $options[$name] ?? [];
+        if (is_string($value)) {
+            $value = $value === '' ? [] : explode(',', $value);
+        }
+        if (! is_array($value)) {
+            throw new InvalidArgumentException("The option {$name} must be a list of strings.");
+        }
+        $out = [];
+        foreach ($value as $item) {
+            if (is_scalar($item) && trim((string) $item) !== '') {
+                $out[] = trim((string) $item);
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * @param  array<string, mixed>  $options
+     */
+    private static function closure(array $options, string $name): ?Closure
+    {
+        $value = $options[$name] ?? null;
+        if ($value === null) {
+            return null;
+        }
+        if (! is_callable($value)) {
+            throw new InvalidArgumentException("The option {$name} must be callable.");
+        }
+
+        return Closure::fromCallable($value);
+    }
+
+    /**
+     * @template T of object
+     *
+     * @param  array<string, mixed>  $options
+     * @param  class-string<T>  $type
+     * @return T|null
+     */
+    private static function instance(array $options, string $name, string $type): ?object
+    {
+        $value = $options[$name] ?? null;
+        if ($value === null) {
+            return null;
+        }
+        if (! $value instanceof $type) {
+            throw new InvalidArgumentException("The option {$name} must be an instance of {$type}.");
+        }
+
+        return $value;
+    }
+
+    /**
+     * @return array{name: string, version: string, integrations: list<string>, packages: list<array{name: string, version: string}>}
+     */
+    private static function sdk(mixed $value): array
+    {
+        $sdk = [
+            'name' => Version::SDK_NAME,
+            'version' => Version::SDK_VERSION,
+            'integrations' => [],
+            'packages' => [['name' => 'composer:rustybar/rustybar-php', 'version' => Version::SDK_VERSION]],
+        ];
+        if (! is_array($value)) {
+            return $sdk;
+        }
+        if (isset($value['name']) && is_string($value['name'])) {
+            $sdk['name'] = $value['name'];
+        }
+        if (isset($value['version']) && is_string($value['version'])) {
+            $sdk['version'] = $value['version'];
+        }
+        if (isset($value['integrations']) && is_array($value['integrations'])) {
+            $sdk['integrations'] = array_values(array_filter($value['integrations'], 'is_string'));
+        }
+        if (isset($value['packages']) && is_array($value['packages'])) {
+            foreach ($value['packages'] as $package) {
+                if (is_array($package) && is_string($package['name'] ?? null) && is_string($package['version'] ?? null)) {
+                    $sdk['packages'][] = ['name' => $package['name'], 'version' => $package['version']];
+                }
+            }
+        }
+
+        return $sdk;
+    }
+}

@@ -1,0 +1,235 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Rustybar;
+
+/**
+ * The data that the app attaches to the next events: user, tags, contexts,
+ * extra, fingerprint, level, transaction and breadcrumbs.
+ */
+final class Scope
+{
+    /** @var array<string, mixed>|null */
+    private ?array $user = null;
+
+    /** @var array<string, string> */
+    private array $tags = [];
+
+    /** @var array<string, array<string, mixed>> */
+    private array $contexts = [];
+
+    /** @var array<string, mixed> */
+    private array $extra = [];
+
+    /** @var list<string>|null */
+    private ?array $fingerprint = null;
+
+    private ?Level $level = null;
+
+    private ?string $transaction = null;
+
+    /** @var list<array<string, mixed>> */
+    private array $breadcrumbs = [];
+
+    public function __construct(private int $maxBreadcrumbs = 50) {}
+
+    /**
+     * Sets the user. Give null to remove it. The SDK sends only the id,
+     * unless the options allow the email or the IP address.
+     *
+     * @param  array<string, mixed>|null  $user
+     */
+    public function setUser(?array $user): self
+    {
+        $this->user = $user;
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    public function getUser(): ?array
+    {
+        return $this->user;
+    }
+
+    public function setTag(string $key, string|int|float|bool $value): self
+    {
+        $this->tags[$key] = is_bool($value) ? ($value ? 'true' : 'false') : (string) $value;
+
+        return $this;
+    }
+
+    /**
+     * @param  array<string, string|int|float|bool>  $tags
+     */
+    public function setTags(array $tags): self
+    {
+        foreach ($tags as $key => $value) {
+            $this->setTag($key, $value);
+        }
+
+        return $this;
+    }
+
+    public function removeTag(string $key): self
+    {
+        unset($this->tags[$key]);
+
+        return $this;
+    }
+
+    /**
+     * Sets a context. A context must be an object (PROTOCOL.md, section 10).
+     *
+     * @param  array<string, mixed>|null  $context  Give null to remove it.
+     */
+    public function setContext(string $name, ?array $context): self
+    {
+        if ($context === null) {
+            unset($this->contexts[$name]);
+        } else {
+            $this->contexts[$name] = $context;
+        }
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    public function getContext(string $name): ?array
+    {
+        return $this->contexts[$name] ?? null;
+    }
+
+    public function setExtra(string $key, mixed $value): self
+    {
+        $this->extra[$key] = $value;
+
+        return $this;
+    }
+
+    /**
+     * Sets the grouping override. "{{ default }}" means the default hash.
+     *
+     * @param  list<string>|null  $fingerprint
+     */
+    public function setFingerprint(?array $fingerprint): self
+    {
+        $this->fingerprint = $fingerprint === [] ? null : $fingerprint;
+
+        return $this;
+    }
+
+    public function setLevel(?Level $level): self
+    {
+        $this->level = $level;
+
+        return $this;
+    }
+
+    public function setTransaction(?string $transaction): self
+    {
+        $this->transaction = $transaction;
+
+        return $this;
+    }
+
+    public function getTransaction(): ?string
+    {
+        return $this->transaction;
+    }
+
+    /**
+     * @param  array<string, mixed>  $breadcrumb
+     */
+    public function addBreadcrumb(array $breadcrumb): self
+    {
+        if ($this->maxBreadcrumbs === 0) {
+            return $this;
+        }
+        $this->breadcrumbs[] = $breadcrumb;
+        if (count($this->breadcrumbs) > $this->maxBreadcrumbs) {
+            $this->breadcrumbs = array_slice($this->breadcrumbs, -$this->maxBreadcrumbs);
+        }
+
+        return $this;
+    }
+
+    /**
+     * @return list<array<string, mixed>>
+     */
+    public function getBreadcrumbs(): array
+    {
+        return $this->breadcrumbs;
+    }
+
+    public function clearBreadcrumbs(): self
+    {
+        $this->breadcrumbs = [];
+
+        return $this;
+    }
+
+    /**
+     * Removes all data. A queue worker calls it between two jobs.
+     */
+    public function clear(): self
+    {
+        $this->user = null;
+        $this->tags = [];
+        $this->contexts = [];
+        $this->extra = [];
+        $this->fingerprint = null;
+        $this->level = null;
+        $this->transaction = null;
+        $this->breadcrumbs = [];
+
+        return $this;
+    }
+
+    /**
+     * Applies the scope to an event. A value of the event wins over a value
+     * of the scope.
+     *
+     * @param  array<mixed>  $event
+     * @return array<mixed>
+     */
+    public function applyTo(array $event): array
+    {
+        if ($this->level !== null) {
+            $event['level'] = $this->level->value;
+        }
+        if ($this->transaction !== null && ! isset($event['transaction'])) {
+            $event['transaction'] = $this->transaction;
+        }
+        if ($this->fingerprint !== null && ! isset($event['fingerprint'])) {
+            $event['fingerprint'] = $this->fingerprint;
+        }
+        if ($this->user !== null) {
+            $eventUser = is_array($event['user'] ?? null) ? $event['user'] : [];
+            $event['user'] = $eventUser + $this->user;
+        }
+        if ($this->tags !== []) {
+            $eventTags = is_array($event['tags'] ?? null) ? $event['tags'] : [];
+            $event['tags'] = $eventTags + $this->tags;
+        }
+        if ($this->contexts !== []) {
+            $eventContexts = is_array($event['contexts'] ?? null) ? $event['contexts'] : [];
+            $event['contexts'] = $eventContexts + $this->contexts;
+        }
+        if ($this->extra !== []) {
+            $eventExtra = is_array($event['extra'] ?? null) ? $event['extra'] : [];
+            $event['extra'] = $eventExtra + $this->extra;
+        }
+        if ($this->breadcrumbs !== []) {
+            $eventCrumbs = is_array($event['breadcrumbs'] ?? null) ? array_values($event['breadcrumbs']) : [];
+            $event['breadcrumbs'] = array_slice([...$this->breadcrumbs, ...$eventCrumbs], -100);
+        }
+
+        return $event;
+    }
+}

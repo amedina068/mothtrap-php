@@ -1,0 +1,167 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Rustybar\Tests\Unit;
+
+use PHPUnit\Framework\TestCase;
+use RuntimeException;
+use Rustybar\Event\StacktraceBuilder;
+use Rustybar\Options;
+use Rustybar\Tests\Fixtures\Thrower;
+use Throwable;
+
+final class StacktraceBuilderTest extends TestCase
+{
+    private function builder(array $options = []): StacktraceBuilder
+    {
+        return new StacktraceBuilder(new Options($options + ['project_root' => dirname(__DIR__, 2), 'release' => null]));
+    }
+
+    private function caught(callable $callback): Throwable
+    {
+        try {
+            $callback();
+        } catch (Throwable $error) {
+            return $error;
+        }
+        self::fail('The callback did not throw.');
+    }
+
+    public function test_each_frame_has_the_function_that_holds_its_line(): void
+    {
+        $error = $this->caught(static fn() => (new Thrower())->outer());
+        $frames = $this->builder()->fromThrowable($error);
+
+        self::assertSame(Thrower::class . '::inner', $frames[0]['function']);
+        self::assertSame(Thrower::THROW_LINE, $frames[0]['line']);
+        self::assertSame(Thrower::class . '::outer', $frames[1]['function']);
+        self::assertSame(Thrower::CALL_LINE, $frames[1]['line']);
+    }
+
+    public function test_the_oldest_frame_has_no_function(): void
+    {
+        $file = __DIR__ . '/../Fixtures/main-script.php';
+        $output = shell_exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($file));
+        $frames = json_decode((string) $output, true);
+
+        self::assertIsArray($frames);
+        $oldest = $frames[array_key_last($frames)];
+        self::assertArrayNotHasKey('function', $oldest);
+        self::assertSame('fail_here', $frames[0]['function']);
+        self::assertSame('call_it', $frames[1]['function']);
+    }
+
+    public function test_the_throw_frame_has_its_source_lines(): void
+    {
+        $error = $this->caught(static fn() => (new Thrower())->outer());
+        $frame = $this->builder()->fromThrowable($error)[0];
+
+        self::assertStringContainsString("throw new RuntimeException('thrown by inner')", $frame['context']['line']);
+        self::assertCount(5, $frame['context']['pre']);
+        self::assertLessThanOrEqual(5, count($frame['context']['post']));
+    }
+
+    public function test_context_lines_follow_the_option(): void
+    {
+        $error = $this->caught(static fn() => (new Thrower())->outer());
+
+        self::assertArrayNotHasKey('context', $this->builder(['context_lines' => 0])->fromThrowable($error)[0]);
+        self::assertCount(2, $this->builder(['context_lines' => 2])->fromThrowable($error)[0]['context']['pre']);
+    }
+
+    public function test_the_file_is_relative_to_the_project_root(): void
+    {
+        $error = $this->caught(static fn() => (new Thrower())->outer());
+        $frame = $this->builder()->fromThrowable($error)[0];
+
+        self::assertSame('tests/Fixtures/Thrower.php', $frame['file']);
+        self::assertSame(realpath(__DIR__ . '/../Fixtures/Thrower.php'), $frame['abs_path']);
+    }
+
+    public function test_in_app_is_absent_with_no_rule(): void
+    {
+        $error = $this->caught(static fn() => (new Thrower())->outer());
+
+        foreach ($this->builder()->fromThrowable($error) as $frame) {
+            self::assertArrayNotHasKey('in_app', $frame);
+        }
+    }
+
+    public function test_in_app_rules_set_the_hint(): void
+    {
+        $error = $this->caught(static fn() => (new Thrower())->outer());
+        $frames = $this->builder(['in_app_include' => ['tests/'], 'in_app_exclude' => ['vendor/']])->fromThrowable($error);
+
+        self::assertTrue($frames[0]['in_app']);
+        $vendor = array_values(array_filter($frames, static fn(array $frame): bool => str_contains($frame['abs_path'] ?? '', '/vendor/')));
+        self::assertNotEmpty($vendor);
+        self::assertFalse($vendor[0]['in_app']);
+    }
+
+    public function test_a_closure_name_gets_a_relative_path(): void
+    {
+        $root = '/srv/app/releases/42';
+        $builder = new StacktraceBuilder(new Options(['project_root' => $root, 'release' => null]));
+        $frames = $builder->build('/srv/app/releases/42/routes/web.php', 14, [
+            ['file' => '/srv/app/releases/42/vendor/x/Pipeline.php', 'line' => 9, 'function' => '{closure:/srv/app/releases/42/routes/web.php:13}'],
+            ['file' => '/srv/app/releases/42/public/index.php', 'line' => 3, 'function' => 'Illuminate\\Pipeline\\Pipeline::{closure:Illuminate\\Pipeline\\Pipeline::carry():194}'],
+        ]);
+
+        self::assertSame('{closure:routes/web.php:13}', $frames[0]['function']);
+        self::assertSame('Illuminate\\Pipeline\\Pipeline::{closure:Illuminate\\Pipeline\\Pipeline::carry():194}', $frames[1]['function']);
+        self::assertArrayNotHasKey('function', $frames[2]);
+    }
+
+    public function test_a_frame_with_no_file_is_internal(): void
+    {
+        $frames = $this->builder()->build('/app/a.php', 5, [
+            ['function' => '{closure}'],
+            ['file' => '/app/a.php', 'line' => 9, 'function' => 'array_map'],
+        ]);
+
+        self::assertSame('{closure}', $frames[0]['function']);
+        self::assertSame('<internal>', $frames[1]['file']);
+        self::assertSame('array_map', $frames[1]['function']);
+        self::assertArrayNotHasKey('line', $frames[1]);
+    }
+
+    public function test_the_frames_keep_the_newest_200_and_the_oldest_50(): void
+    {
+        $trace = [];
+        for ($i = 0; $i < 400; $i++) {
+            $trace[] = ['file' => '/app/f.php', 'line' => $i + 1, 'function' => 'f' . $i];
+        }
+        $frames = $this->builder()->build('/app/f.php', 1, $trace);
+
+        self::assertCount(250, $frames);
+        self::assertSame('f0', $frames[0]['function']);
+        self::assertArrayNotHasKey('function', $frames[249]);
+    }
+
+    public function test_an_anonymous_class_name_loses_its_memory_address(): void
+    {
+        $frames = $this->builder()->build('/app/a.php', 1, [['file' => '/app/a.php', 'line' => 2, 'function' => 'handle', 'class' => "class@anonymous\0/app/a.php:3$0"]]);
+
+        self::assertSame('class@anonymous::handle', $frames[0]['function']);
+    }
+
+    public function test_frame_vars_are_off_by_default(): void
+    {
+        $frames = $this->builder()->build('/app/a.php', 1, [['file' => '/app/a.php', 'line' => 2, 'function' => 'f', 'args' => ['secret']]]);
+        self::assertArrayNotHasKey('vars', $frames[1]);
+
+        $frames = $this->builder(['include_frame_vars' => true])->build('/app/a.php', 1, [['file' => '/app/a.php', 'line' => 2, 'function' => 'f', 'args' => ['value']]]);
+        self::assertSame(['0' => 'value'], $frames[1]['vars']);
+    }
+
+    public function test_a_closure_frame_is_named_closure(): void
+    {
+        $error = $this->caught(Thrower::closure());
+        $frames = $this->builder()->fromThrowable($error);
+
+        self::assertStringStartsWith(Thrower::class . '::', $frames[0]['function']);
+        self::assertStringContainsString(PHP_VERSION_ID >= 80400 ? '{closure:' : '{closure}', $frames[0]['function']);
+        self::assertInstanceOf(RuntimeException::class, $error);
+    }
+}

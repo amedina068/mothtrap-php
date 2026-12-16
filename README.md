@@ -1,0 +1,174 @@
+# rustybar-php
+
+The PHP SDK of [rustybar](https://github.com/amedina068/rustybar), a self-hosted error tracker. It sends errors and log messages to the rustybar ingest protocol v1.
+
+This package has no framework code. For a Laravel app, install [`rustybar/rustybar-laravel`](../rustybar-laravel) instead. It uses this package.
+
+> The source of this package is in the monorepo [amedina068/rustybar-sdks](https://github.com/amedina068/rustybar-sdks). The repo that Packagist reads is a read-only mirror. Send issues and pull requests to the monorepo.
+
+## Support
+
+| SDK | Protocol | Oldest rustybar | PHP |
+|---|---|---|---|
+| 0.1.x | 1.0 | v0.4.0 | 8.2, 8.3, 8.4, 8.5 |
+
+The package needs `ext-json`. It uses `ext-curl` when it is there, else the PHP HTTP streams. It uses `ext-zlib` for gzip.
+
+## Install
+
+```sh
+composer require rustybar/rustybar-php
+```
+
+## Quick start
+
+1. Open the project in rustybar. Copy the server key (`rbs_...`) from the Keys page.
+2. Set the URL and the key in the environment:
+
+   ```dotenv
+   RUSTYBAR_URL=https://errors.example.com
+   RUSTYBAR_KEY=rbs_...
+   ```
+
+3. Start the SDK as early as possible, for example in `public/index.php`:
+
+   ```php
+   require __DIR__.'/../vendor/autoload.php';
+
+   Rustybar\Rustybar::init([
+       'environment' => 'production',
+   ]);
+   ```
+
+`init()` registers three handlers: one for uncaught exceptions, one for PHP errors and one for fatal errors at shutdown. Each handler keeps the handler that the app had before. The SDK sends the events after the script ends.
+
+## Send events
+
+```php
+use Rustybar\Level;
+use Rustybar\Rustybar;
+use Rustybar\Scope;
+
+try {
+    $payments->charge($order);
+} catch (Throwable $exception) {
+    Rustybar::captureException($exception);
+}
+
+Rustybar::captureMessage('Order {order} failed', Level::Warning, ['order' => $order->id]);
+
+Rustybar::addBreadcrumb('Cart loaded', 'app');
+
+Rustybar::configureScope(function (Scope $scope): void {
+    $scope->setUser(['id' => $user->id]);
+    $scope->setTag('tenant', 'acme');
+    $scope->setContext('order', ['id' => 7]);
+});
+
+Rustybar::withScope(function (Scope $scope) use ($exception): void {
+    $scope->setFingerprint(['payments', '{{ default }}']);
+    Rustybar::captureException($exception);
+});
+```
+
+A message with a placeholder, such as `{order}`, keeps its template. rustybar groups the events of one template in one issue.
+
+| Method | Effect |
+|---|---|
+| `Rustybar::init(array $options): Client` | Makes the global client. |
+| `Rustybar::captureException(Throwable $e): ?string` | Sends an exception. Returns the event id. A second capture of the same exception object does nothing. |
+| `Rustybar::captureMessage(string $message, Level\|string $level = Level::Info, array $params = []): ?string` | Sends a message. |
+| `Rustybar::captureEvent(array $event): ?string` | Sends an event in the shape of the protocol. |
+| `Rustybar::addBreadcrumb(string $message, string $category, string $type, Level $level, array $data)` | Adds a breadcrumb. |
+| `Rustybar::configureScope(callable $callback)` | Changes the scope of the next events. |
+| `Rustybar::withScope(callable $callback)` | Changes a copy of the scope in the callback only. |
+| `Rustybar::setUser()`, `setTag()`, `setContext()`, `setExtra()` | Short forms of `configureScope`. |
+| `Rustybar::flush(): array` | Sends the buffered events now. Returns one `SendResult` for each request. |
+
+Each method does nothing before `init()`. Each method catches its own errors. The SDK never throws into the app.
+
+## Options
+
+| Option | Default | Effect |
+|---|---|---|
+| `url` | `RUSTYBAR_URL` | The base URL of the rustybar server. |
+| `key` | `RUSTYBAR_KEY` | The server key of the project (`rbs_...`). |
+| `enabled` | `true` | `false` turns off all sends. Use it in tests. |
+| `environment` | `RUSTYBAR_ENVIRONMENT`, else `production` | The environment of the events. |
+| `release` | `RUSTYBAR_RELEASE`, else the commit of `.git/HEAD` | The release of the events. The SDK reads the git files and runs no command. |
+| `dist` | `null` | The build of the release. |
+| `server_name` | the host name | The `server_name` of the events. |
+| `sample_rate` | `1.0` | The share of the events that the SDK sends, from 0 to 1. |
+| `before_send` | `null` | `fn (array $event, ?Throwable $hint): ?array`. Changes the event, or returns `null` to drop it. |
+| `before_breadcrumb` | `null` | `fn (array $breadcrumb): ?array`. Changes the breadcrumb, or returns `null` to drop it. |
+| `ignore_exceptions` | `[]` | Class names. The SDK drops an exception of these classes and their subclasses. |
+| `max_breadcrumbs` | `50` | The number of breadcrumbs that the scope keeps (0 to 100). |
+| `send_user_email` | `false` | Sends `user.email`. |
+| `send_user_name` | `false` | Sends `user.username` and `user.name`. |
+| `send_user_ip` | `false` | Sends `user.ip_address` (from `REMOTE_ADDR` in a web request). |
+| `in_app_include`, `in_app_exclude` | `[]` | Path prefixes. A frame that matches gets `in_app`. With no rule, the server decides. |
+| `project_root` | the folder of `vendor/` | Frame paths are relative to this folder. |
+| `context_lines` | `5` | The source lines before and after each frame line (0 to 5). |
+| `include_frame_vars` | `false` | Sends the arguments of each call. |
+| `attach_stacktrace` | `false` | Adds the call stack to a message event. |
+| `request_body` | `never` | `never`, `small` (10 KiB or less) or `always` (64 KiB or less). A file upload is never sent. |
+| `request_headers` | `[]` | More header names to send. The default allow list is `Accept`, `Accept-Language`, `Content-Type`, `Content-Length`, `Host`, `Origin`, `Referer`, `User-Agent`, `X-Request-Id` and `X-Forwarded-For`. |
+| `scrub` | `true` | Removes secrets before the send. The rules are the same as the default PII rules of the server. |
+| `scrub_fields` | `[]` | More key words to remove. |
+| `timeout` | `2.0` | The total timeout of one request, in seconds. |
+| `connect_timeout` | `1.0` | The connect timeout, in seconds. |
+| `mode` | `auto` | `request` sends one time with no retry. `worker` sends in batches and retries. `auto` is `worker` in the CLI and `request` in a web server. |
+| `max_retries` | `3` | The retries in the `worker` mode. |
+| `max_retry_wait` | `10.0` | The longest `Retry-After` that a worker waits for. A longer wait drops the batch. |
+| `compress` | `true` | Compresses a body larger than 1 KiB with gzip. |
+| `register_error_handlers` | `true` | Registers the three PHP handlers. |
+| `error_types` | `E_ALL` | The PHP errors that the error handler reads. |
+| `capture_error_types` | `0` | The PHP errors that become events. The other errors become breadcrumbs. |
+| `flush_after_response` | `true` | Under PHP-FPM, ends the response before the send. |
+| `logger` | `error_log()` | `fn (string $message): void`. The SDK logs its own problems here, one time for each message. |
+| `transport` | the HTTP transport | A `TransportInterface`. `MemoryTransport` keeps the events for the tests of an app. |
+| `state_store` | in the process | A `StateStoreInterface` for the turn-off state and the rate limits. |
+
+## Privacy defaults
+
+The SDK sends little personal data by default:
+
+- `user` has only `id`. The email, the name and the IP address need an option.
+- `request.headers` has only the allow list. `Authorization`, `Cookie`, `Set-Cookie` and `Proxy-Authorization` are never sent unless you add them by name.
+- No request body, no cookies, no environment variables and no frame arguments.
+- The scrubber puts `[Filtered]` in place of the value of each sensitive key (`password`, `token`, `secret`, `session`, `cookie` and more) and of each card number.
+
+## What the SDK sends
+
+- A frame has the function that holds its line. The throw frame has the function that threw. The oldest frame (the main script) has no function.
+- PHP 8.4 puts the file of a closure into its name. The SDK makes that path relative to the project root, so a new deploy folder does not change the name.
+- The serializer stops at depth 5, at 1,024 characters for each string and at 100 keys for each array. An event is at most 1 MiB.
+
+## Sending and retries
+
+| Answer | What the SDK does |
+|---|---|
+| `202`, `422` | Done. The SDK never sends a rejected item again. |
+| A network error, `408`, `500`, `502`, `503`, `504` | A worker retries 3 times with a random wait of up to 1, 2 and 4 seconds. A web request does not retry. |
+| `429` | Waits for `Retry-After` when it is 10 seconds or less (worker only). Until then, the SDK drops new events of the blocked types. |
+| `413` | Splits the batch in two halves one time. |
+| `400`, `415` | Drops the batch and logs one error. |
+| `401`, `403`, `404`, `405` | Turns off the client for 10 minutes and logs one error. |
+
+## Troubleshooting
+
+The SDK logs one line for each problem, with the prefix `[rustybar]`.
+
+| Error code | Cause | Fix |
+|---|---|---|
+| `missing_key`, `malformed_key` | No key, or not the key form. | Set `RUSTYBAR_KEY` to the server key. It starts with `rbs_`. |
+| `invalid_key` | The key is unknown or rotated. | Copy the current server key from the Keys page. |
+| `key_disabled` | The key is off. | Turn the key on, or use another key. |
+| `key_in_query` | A server key in the URL. | Do not put the key in `RUSTYBAR_URL`. |
+| `server_key_in_browser` | The request had an `Origin` header. | A PHP app does not send `Origin`. Look for a proxy that adds it. |
+| `unknown_version`, or a plain `404` | The server is older than v0.4.0, or the URL is wrong. | Upgrade rustybar, or correct `RUSTYBAR_URL`. |
+| `rate_limited` | The key is over its limit. | Raise the limit of the key, or lower `sample_rate`. |
+
+## License
+
+MIT. See [LICENSE](LICENSE).

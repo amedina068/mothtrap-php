@@ -1,0 +1,154 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Rustybar\Tests\Integration;
+
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\TestCase;
+use Rustybar\Client;
+use Rustybar\Http\CurlClient;
+use Rustybar\Http\HttpClientInterface;
+use Rustybar\Http\StreamClient;
+use Rustybar\Level;
+use Rustybar\Options;
+use Rustybar\Scope;
+use Rustybar\Tests\Fixtures\Thrower;
+use Rustybar\Tests\Support\ReferenceServer;
+
+/**
+ * Sends real batches to the reference server of contract/server. The server
+ * validates each batch against the JSON Schema in strict mode.
+ */
+final class ReferenceServerTest extends TestCase
+{
+    protected function setUp(): void
+    {
+        ReferenceServer::url();
+        ReferenceServer::reset();
+    }
+
+    /**
+     * @return iterable<string, array{HttpClientInterface}>
+     */
+    public static function httpClients(): iterable
+    {
+        yield 'curl' => [new CurlClient()];
+        yield 'streams' => [new StreamClient()];
+    }
+
+    /**
+     * @param  array<string, mixed>  $options
+     */
+    private function client(HttpClientInterface $http, array $options = []): Client
+    {
+        return new Client(new Options($options + [
+            'url' => ReferenceServer::url(),
+            'key' => ReferenceServer::SERVER_KEY,
+            'release' => 'shop@2.4.0',
+            'environment' => 'testing',
+            'http_client' => $http,
+            'mode' => 'worker',
+            'logger' => static function (): void {},
+        ]));
+    }
+
+    #[DataProvider('httpClients')]
+    public function test_a_full_event_is_accepted_in_strict_mode(HttpClientInterface $http): void
+    {
+        $client = $this->client($http, ['attach_stacktrace' => true]);
+        $client->configureScope(static function (Scope $scope): void {
+            $scope->setUser(['id' => 42])->setTag('tenant', 'acme')->setContext('order', ['id' => 7])->setExtra('cart', ['items' => [1, 2]]);
+        });
+        $client->addBreadcrumb('first step', 'app', 'user', Level::Info, ['a' => 1]);
+        try {
+            (new Thrower())->outer();
+        } catch (\Throwable $error) {
+            $client->captureException($error);
+        }
+        $client->captureMessage('Order {order} failed', Level::Warning, ['order' => 42]);
+        $results = $client->flush();
+
+        self::assertCount(1, $results);
+        self::assertSame(202, $results[0]->status, (string) $results[0]->message);
+        self::assertSame(2, $results[0]->accepted());
+        self::assertSame(1, $results[0]->projectId);
+        $events = ReferenceServer::events();
+        self::assertCount(2, $events);
+        self::assertSame('rustybar.php', $events[0]['sdk']['name']);
+    }
+
+    #[DataProvider('httpClients')]
+    public function test_a_large_batch_goes_as_gzip(HttpClientInterface $http): void
+    {
+        $client = $this->client($http);
+        $client->getScope()->setExtra('text', str_repeat('x', 1000))->setExtra('more', str_repeat('y', 1000));
+        $client->captureMessage('large');
+        $client->flush();
+
+        $request = ReferenceServer::requests()[0];
+        self::assertSame('gzip', $request['headers']['content-encoding']);
+        self::assertSame(202, $request['status']);
+    }
+
+    #[DataProvider('httpClients')]
+    public function test_a_disabled_key_turns_the_client_off(HttpClientInterface $http): void
+    {
+        $logged = [];
+        $client = $this->client($http, [
+            'key' => ReferenceServer::DISABLED_SERVER_KEY,
+            'logger' => static function (string $message) use (&$logged): void {
+                $logged[] = $message;
+            },
+        ]);
+        foreach ([1, 2, 3] as $n) {
+            $client->captureMessage('message ' . $n);
+            $client->flush();
+        }
+
+        self::assertCount(1, ReferenceServer::requests());
+        self::assertCount(1, $logged);
+        self::assertStringContainsString('key_disabled', $logged[0]);
+    }
+
+    #[DataProvider('httpClients')]
+    public function test_a_dropped_answer_is_sent_again_with_the_same_id(HttpClientInterface $http): void
+    {
+        ReferenceServer::faults([['dropResponse' => true]]);
+        $client = $this->client($http);
+        $client->captureMessage('retry me');
+        $client->flush();
+
+        $requests = ReferenceServer::requests();
+        self::assertCount(2, $requests);
+        self::assertSame($requests[0]['batch']['items'][0]['id'], $requests[1]['batch']['items'][0]['id']);
+        self::assertSame(1, ReferenceServer::events()[0]['duplicates']);
+    }
+
+    #[DataProvider('httpClients')]
+    public function test_a_slow_server_costs_at_most_the_timeout(HttpClientInterface $http): void
+    {
+        ReferenceServer::faults([['delayMs' => 5000]]);
+        $client = $this->client($http, ['mode' => 'request', 'timeout' => 1.0, 'connect_timeout' => 0.5]);
+        $client->captureMessage('slow');
+        $start = microtime(true);
+        $client->flush();
+        $elapsed = microtime(true) - $start;
+
+        self::assertLessThan(1.5, $elapsed);
+    }
+
+    public function test_the_server_rate_limit_stops_new_sends(): void
+    {
+        ReferenceServer::configure(['rateLimitPerMinute' => 2]);
+        $client = $this->client(new CurlClient());
+        foreach ([1, 2, 3, 4] as $n) {
+            $client->captureMessage('message ' . $n);
+            $client->flush();
+        }
+
+        $statuses = array_column(ReferenceServer::requests(), 'status');
+        self::assertSame([202, 202, 429], $statuses);
+        self::assertSame(['event' => 1], $client->state()->dropped());
+    }
+}

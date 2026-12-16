@@ -1,0 +1,734 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Rustybar;
+
+use Closure;
+use Rustybar\Event\EventArray;
+use Rustybar\Event\EventFactory;
+use Rustybar\Event\RequestCollector;
+use Rustybar\Transport\HttpTransport;
+use Rustybar\Transport\MemoryStateStore;
+use Rustybar\Transport\NullTransport;
+use Rustybar\Transport\SendResult;
+use Rustybar\Transport\SendState;
+use Rustybar\Transport\TransportInterface;
+use Throwable;
+use WeakMap;
+
+/**
+ * The client captures events, keeps them in a buffer and sends them in
+ * batches. Each public method catches its own errors: the SDK never throws
+ * into the app.
+ *
+ * @phpstan-type EventProcessor Closure(array<mixed>, ?Throwable): (array<mixed>|null)
+ */
+final class Client
+{
+    public const MAX_EVENT_BYTES = 1024 * 1024;
+
+    public const WORKER_MAX_ITEMS = 50;
+
+    public const WORKER_MAX_BYTES = 1024 * 1024;
+
+    public const WORKER_MAX_SECONDS = 5.0;
+
+    public const MAX_BUFFER = 500;
+
+    private readonly TransportInterface $transport;
+
+    private readonly EventFactory $events;
+
+    private readonly Scrubber $scrubber;
+
+    private readonly SdkLogger $logger;
+
+    private readonly SendState $state;
+
+    private Scope $scope;
+
+    /** @var list<Scope> */
+    private array $scopeStack = [];
+
+    /** @var list<EventProcessor> */
+    private array $processors = [];
+
+    /** @var WeakMap<Throwable, true> */
+    private WeakMap $captured;
+
+    /** @var list<array{type: string, id: string, data: array<mixed>}> */
+    private array $buffer = [];
+
+    private int $bufferBytes = 0;
+
+    private ?float $bufferSince = null;
+
+    /** @var list<string> */
+    private array $integrations = [];
+
+    private ?string $lastEventId = null;
+
+    public function __construct(public readonly Options $options)
+    {
+        $this->logger = new SdkLogger($options->logger);
+        $this->state = new SendState($options->stateStore ?? new MemoryStateStore());
+        $this->events = new EventFactory($options);
+        $this->scrubber = new Scrubber($options->scrubFields);
+        $this->scope = new Scope($options->maxBreadcrumbs);
+        $this->captured = new WeakMap();
+        $this->transport = $this->makeTransport();
+    }
+
+    public function isEnabled(): bool
+    {
+        return $this->options->enabled && ! $this->transport instanceof NullTransport;
+    }
+
+    public function transport(): TransportInterface
+    {
+        return $this->transport;
+    }
+
+    public function state(): SendState
+    {
+        return $this->state;
+    }
+
+    public function logger(): SdkLogger
+    {
+        return $this->logger;
+    }
+
+    public function eventFactory(): EventFactory
+    {
+        return $this->events;
+    }
+
+    public function lastEventId(): ?string
+    {
+        return $this->lastEventId;
+    }
+
+    /**
+     * Names an active integration in sdk.integrations.
+     */
+    public function addIntegration(string $name): void
+    {
+        if (! in_array($name, $this->integrations, true)) {
+            $this->integrations[] = $name;
+        }
+    }
+
+    /**
+     * Adds a function that can change or drop each event before before_send.
+     *
+     * @param  callable(array<mixed>, ?Throwable): (array<mixed>|null)  $processor
+     */
+    public function addEventProcessor(callable $processor): void
+    {
+        $this->processors[] = Closure::fromCallable($processor);
+    }
+
+    public function getScope(): Scope
+    {
+        return $this->scope;
+    }
+
+    /**
+     * @param  callable(Scope): void  $callback
+     */
+    public function configureScope(callable $callback): void
+    {
+        try {
+            $callback($this->getScope());
+        } catch (Throwable $error) {
+            $this->logger->error('configureScope failed: ' . $error->getMessage());
+        }
+    }
+
+    /**
+     * Runs the callback with a copy of the scope. The changes go away after
+     * the callback.
+     *
+     * @template T
+     *
+     * @param  callable(Scope): T  $callback
+     * @return T
+     */
+    public function withScope(callable $callback): mixed
+    {
+        $this->scopeStack[] = $this->scope;
+        $this->scope = clone $this->scope;
+        try {
+            return $callback($this->scope);
+        } finally {
+            $this->scope = array_pop($this->scopeStack);
+        }
+    }
+
+    /**
+     * Captures an exception. The SDK drops a second capture of the same
+     * exception object.
+     *
+     * @param  array{type?: string, handled?: bool, synthetic?: bool, data?: array<string, mixed>}  $mechanism
+     */
+    public function captureException(Throwable $throwable, array $mechanism = [], ?Level $level = null): ?string
+    {
+        try {
+            if (! $this->options->enabled) {
+                return null;
+            }
+            if (isset($this->captured[$throwable])) {
+                return null;
+            }
+            $this->captured[$throwable] = true;
+            foreach ($this->options->ignoreExceptions as $class) {
+                if ($throwable instanceof $class) {
+                    return null;
+                }
+            }
+            $mechanism = ['type' => $mechanism['type'] ?? 'generic', 'handled' => $mechanism['handled'] ?? true] + $mechanism;
+            $event = $this->events->fromThrowable($throwable, $mechanism, $level ?? Level::Error);
+
+            return $this->captureEvent($event, $throwable);
+        } catch (Throwable $error) {
+            $this->logger->error('captureException failed: ' . $error->getMessage());
+
+            return null;
+        }
+    }
+
+    /**
+     * Returns true when the SDK already captured this exception object.
+     */
+    public function wasCaptured(Throwable $throwable): bool
+    {
+        return isset($this->captured[$throwable]);
+    }
+
+    /**
+     * Captures a message. A placeholder such as {order} takes its value from
+     * $params, and the event keeps the template for the grouping.
+     *
+     * @param  array<array-key, mixed>  $params
+     */
+    public function captureMessage(string $message, Level|string $level = Level::Info, array $params = []): ?string
+    {
+        try {
+            if (! $this->options->enabled) {
+                return null;
+            }
+            $level = is_string($level) ? Level::fromLogLevel($level) : $level;
+
+            return $this->captureEvent($this->events->fromMessage($message, $level, $params));
+        } catch (Throwable $error) {
+            $this->logger->error('captureMessage failed: ' . $error->getMessage());
+
+            return null;
+        }
+    }
+
+    /**
+     * Captures an event in the shape of PROTOCOL.md, section 10. Returns the
+     * event id, or null when the SDK dropped the event.
+     *
+     * @param  array<mixed>  $event
+     */
+    public function captureEvent(array $event, ?Throwable $hint = null): ?string
+    {
+        try {
+            if (! $this->isEnabled()) {
+                return null;
+            }
+            if ($this->options->sampleRate < 1.0 && (mt_rand() / mt_getrandmax()) >= $this->options->sampleRate) {
+                return null;
+            }
+            $event = $this->prepare($event, $hint);
+            if ($event === null) {
+                return null;
+            }
+            $id = Uuid::v4();
+            $this->enqueue(['type' => 'event', 'id' => $id, 'data' => $event]);
+            $this->lastEventId = $id;
+
+            return $id;
+        } catch (Throwable $error) {
+            $this->logger->error('captureEvent failed: ' . $error->getMessage());
+
+            return null;
+        }
+    }
+
+    /**
+     * Adds a breadcrumb to the current scope.
+     *
+     * @param  array<string, mixed>  $data
+     */
+    public function addBreadcrumb(
+        string $message = '',
+        string $category = 'default',
+        string $type = 'default',
+        Level $level = Level::Info,
+        array $data = [],
+    ): void {
+        try {
+            if (! $this->options->enabled || $this->options->maxBreadcrumbs === 0) {
+                return;
+            }
+            $crumb = Breadcrumb::make($message, $category, $type, $level, $data);
+            if ($this->options->beforeBreadcrumb !== null) {
+                $crumb = ($this->options->beforeBreadcrumb)($crumb);
+                if ($crumb === null) {
+                    return;
+                }
+            }
+            $this->getScope()->addBreadcrumb($crumb);
+        } catch (Throwable $error) {
+            $this->logger->error('addBreadcrumb failed: ' . $error->getMessage());
+        }
+    }
+
+    /**
+     * Sends all buffered items now. Returns one result for each request.
+     *
+     * @return list<SendResult>
+     */
+    public function flush(): array
+    {
+        if ($this->buffer === []) {
+            return [];
+        }
+        $items = $this->buffer;
+        $this->buffer = [];
+        $this->bufferBytes = 0;
+        $this->bufferSince = null;
+        try {
+            return $this->transport->send($items, $this->sdk());
+        } catch (Throwable $error) {
+            $this->logger->error('flush failed: ' . $error->getMessage());
+
+            return [];
+        }
+    }
+
+    /**
+     * The number of items in the buffer.
+     */
+    public function pending(): int
+    {
+        return count($this->buffer);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function sdk(): array
+    {
+        $sdk = $this->options->sdk;
+        $sdk['integrations'] = array_values(array_unique([...$sdk['integrations'], ...$this->integrations]));
+        if ($sdk['integrations'] === []) {
+            unset($sdk['integrations']);
+        }
+
+        return $sdk;
+    }
+
+    /**
+     * @param  array<mixed>  $event
+     * @return array<mixed>|null
+     */
+    private function prepare(array $event, ?Throwable $hint): ?array
+    {
+        $event = $this->getScope()->applyTo($event);
+
+        if ($this->options->collectRequest && ! isset($event['request']) && ! in_array(PHP_SAPI, ['cli', 'phpdbg'], true)) {
+            $event = $this->addPlainRequest($event);
+        }
+
+        foreach ($this->processors as $processor) {
+            try {
+                $event = $processor($event, $hint);
+            } catch (Throwable $error) {
+                $this->logger->error('An event processor failed: ' . $error->getMessage());
+            }
+            if ($event === null) {
+                return null;
+            }
+        }
+
+        $event = $this->filterUser($event);
+        $event = $this->applyBudget($event);
+        if ($this->options->scrub) {
+            $event = $this->scrub($event);
+        }
+
+        if ($this->options->beforeSend !== null) {
+            try {
+                $event = ($this->options->beforeSend)($event, $hint);
+            } catch (Throwable $error) {
+                $this->logger->error('before_send failed: ' . $error->getMessage());
+            }
+            if ($event === null) {
+                return null;
+            }
+            $event = $this->applyBudget($event);
+        }
+
+        $event = $this->fitSize($event);
+
+        return $event === null ? null : self::objectShapes($event);
+    }
+
+    /**
+     * Makes each field that the schema types as an object encode as a JSON
+     * object. PHP encodes an empty array or a list as a JSON array, so the
+     * SDK removes an empty object and casts a list to an object.
+     *
+     * @param  array<mixed>  $event
+     * @return array<mixed>
+     */
+    public static function objectShapes(array $event): array
+    {
+        $event = EventArray::mapKey($event, 'contexts', EventArray::objectsInside(...));
+        $event = EventArray::mapKey($event, 'user', static fn(array $user): array => EventArray::objectAt($user, 'data'));
+        $event = EventArray::mapKey($event, 'request', static function (array $request): array {
+            foreach (['headers', 'cookies', 'env'] as $key) {
+                $request = EventArray::objectAt($request, $key);
+            }
+            if (($request['query'] ?? null) === []) {
+                unset($request['query']);
+            }
+
+            return $request;
+        });
+        $event = EventArray::mapEach($event, 'breadcrumbs', static fn(array $crumb): array => EventArray::objectAt($crumb, 'data'));
+        $event = EventArray::mapEach($event, 'exceptions', static fn(array $exception): array => EventArray::mapKey($exception, 'mechanism', static fn(array $mechanism): array => EventArray::objectAt($mechanism, 'data')));
+        $event = EventArray::mapFrames($event, static fn(array $frame): array => EventArray::objectAt(EventArray::objectAt($frame, 'vars'), 'context'));
+        foreach (['extra', 'tags', 'modules', 'trace', 'contexts', 'user', 'request'] as $key) {
+            $event = EventArray::objectAt($event, $key);
+        }
+
+        return $event;
+    }
+
+    /**
+     * @param  array<mixed>  $event
+     * @return array<mixed>
+     */
+    private function addPlainRequest(array $event): array
+    {
+        $collector = new RequestCollector($this->options);
+        /** @var array<string, mixed> $server */
+        $server = $_SERVER;
+        $data = $collector->collect($server, $_GET, $_POST, static fn(): string => (string) file_get_contents('php://input'));
+        if ($data === null) {
+            return $event;
+        }
+        $event['request'] = $data['request'];
+        if ($this->options->sendUserIp && $data['ip'] !== null) {
+            $user = is_array($event['user'] ?? null) ? $event['user'] : [];
+            $user['ip_address'] = $data['ip'];
+            $event['user'] = $user;
+        }
+        $trace = RequestCollector::trace($data['traceparent']);
+        if ($trace !== null && ! isset($event['trace'])) {
+            $event['trace'] = $trace;
+        }
+
+        return $event;
+    }
+
+    /**
+     * Keeps only the user fields that the options allow (PROTOCOL.md,
+     * section 10, "user").
+     *
+     * @param  array<mixed>  $event
+     * @return array<mixed>
+     */
+    private function filterUser(array $event): array
+    {
+        if (! is_array($event['user'] ?? null)) {
+            unset($event['user']);
+
+            return $event;
+        }
+        $user = $event['user'];
+        $out = [];
+        if (isset($user['id']) && (is_string($user['id']) || is_int($user['id']))) {
+            $out['id'] = is_string($user['id']) ? Serializer::cut($user['id'], 128) : $user['id'];
+        }
+        if ($this->options->sendUserEmail && is_string($user['email'] ?? null)) {
+            $out['email'] = Serializer::cut($user['email'], 256);
+        }
+        if ($this->options->sendUserName) {
+            if (is_string($user['username'] ?? null)) {
+                $out['username'] = Serializer::cut($user['username'], 128);
+            }
+            if (is_string($user['name'] ?? null)) {
+                $out['name'] = Serializer::cut($user['name'], 256);
+            }
+        }
+        if ($this->options->sendUserIp && is_string($user['ip_address'] ?? null)) {
+            $out['ip_address'] = Serializer::cut($user['ip_address'], 45);
+        }
+        if (is_array($user['data'] ?? null)) {
+            $out['data'] = $user['data'];
+        }
+        if ($out === []) {
+            unset($event['user']);
+        } else {
+            $event['user'] = $out;
+        }
+
+        return $event;
+    }
+
+    /**
+     * Cuts each free-form value to the budget of PROTOCOL.md, section 9.
+     *
+     * @param  array<mixed>  $event
+     * @return array<mixed>
+     */
+    private function applyBudget(array $event): array
+    {
+        if (array_key_exists('extra', $event)) {
+            $value = Serializer::value($event['extra']);
+            $event['extra'] = is_array($value) ? $value : ['value' => $value];
+        }
+        if (is_array($event['contexts'] ?? null)) {
+            $contexts = [];
+            foreach (array_slice($event['contexts'], 0, Serializer::MAX_KEYS, true) as $name => $context) {
+                if (is_array($context)) {
+                    $value = Serializer::value($context, Serializer::MAX_DEPTH - 1);
+                    $contexts[(string) $name] = is_array($value) ? $value : [];
+                }
+            }
+            $event['contexts'] = $contexts;
+        }
+        if (is_array($event['tags'] ?? null)) {
+            $tags = [];
+            foreach (array_slice($event['tags'], 0, 200, true) as $key => $value) {
+                $key = (string) $key;
+                if (strlen($key) > 64 || $key === '' || ! (is_scalar($value) || $value === null)) {
+                    continue;
+                }
+                $tags[$key] = Serializer::cut(is_bool($value) ? ($value ? 'true' : 'false') : (string) $value, 200);
+            }
+            $event['tags'] = $tags;
+        }
+        if (is_array($event['fingerprint'] ?? null)) {
+            $fingerprint = [];
+            foreach ($event['fingerprint'] as $part) {
+                if (is_scalar($part)) {
+                    $fingerprint[] = Serializer::cut((string) $part, 200);
+                }
+            }
+            $event['fingerprint'] = $fingerprint;
+            if ($fingerprint === []) {
+                unset($event['fingerprint']);
+            }
+        }
+        if (is_array($event['breadcrumbs'] ?? null)) {
+            $crumbs = [];
+            foreach (array_slice(array_values($event['breadcrumbs']), -100) as $crumb) {
+                if (is_array($crumb) && isset($crumb['timestamp'])) {
+                    if (isset($crumb['data'])) {
+                        $data = Serializer::value($crumb['data'], 3);
+                        $crumb['data'] = is_array($data) ? $data : ['value' => $data];
+                    }
+                    $crumbs[] = $crumb;
+                }
+            }
+            $event['breadcrumbs'] = $crumbs;
+        }
+        if (is_array($event['request'] ?? null) && array_key_exists('body', $event['request'])) {
+            $event['request']['body'] = Serializer::value($event['request']['body']);
+        }
+        if (is_array($event['user'] ?? null) && isset($event['user']['data'])) {
+            $data = Serializer::value($event['user']['data'], 3);
+            $event['user']['data'] = is_array($data) ? $data : ['value' => $data];
+        }
+        foreach (['transaction' => 200, 'logger' => 64, 'environment' => 64, 'release' => 200, 'dist' => 64, 'server_name' => 256] as $field => $max) {
+            if (isset($event[$field]) && is_string($event[$field])) {
+                $event[$field] = Serializer::cut($event[$field], $max);
+            }
+        }
+
+        return $event;
+    }
+
+    /**
+     * @param  array<mixed>  $event
+     * @return array<mixed>
+     */
+    private function scrub(array $event): array
+    {
+        $scrubber = $this->scrubber;
+        $event = EventArray::mapKey($event, 'request', static function (array $request) use ($scrubber): array {
+            foreach (['query', 'body', 'headers', 'env', 'cookies'] as $field) {
+                if (! isset($request[$field])) {
+                    continue;
+                }
+                $request[$field] = $field === 'query' && is_string($request[$field])
+                    ? $scrubber->scrubQueryString($request[$field])
+                    : $scrubber->scrub($request[$field]);
+            }
+            if (is_string($request['url'] ?? null)) {
+                $request['url'] = $scrubber->scrubUrl($request['url']);
+            }
+
+            return $request;
+        });
+        foreach (['extra', 'contexts'] as $field) {
+            if (isset($event[$field])) {
+                $event[$field] = $scrubber->scrub($event[$field]);
+            }
+        }
+        $event = EventArray::mapKey($event, 'user', static function (array $user) use ($scrubber): array {
+            if (isset($user['data'])) {
+                $user['data'] = $scrubber->scrub($user['data']);
+            }
+
+            return $user;
+        });
+        $event = EventArray::mapEach($event, 'breadcrumbs', static function (array $crumb) use ($scrubber): array {
+            if (isset($crumb['data'])) {
+                $crumb['data'] = $scrubber->scrub($crumb['data']);
+                if (is_array($crumb['data']) && is_string($crumb['data']['url'] ?? null)) {
+                    $crumb['data']['url'] = $scrubber->scrubUrl($crumb['data']['url']);
+                }
+            }
+            if (is_string($crumb['message'] ?? null)) {
+                $crumb['message'] = $scrubber->scrubCardNumbers($crumb['message']);
+            }
+
+            return $crumb;
+        });
+        $event = EventArray::mapKey($event, 'message', static function (array $message) use ($scrubber): array {
+            if (is_string($message['formatted'] ?? null)) {
+                $message['formatted'] = $scrubber->scrubCardNumbers($message['formatted']);
+            }
+
+            return $message;
+        });
+        $event = EventArray::mapEach($event, 'exceptions', static function (array $exception) use ($scrubber): array {
+            if (is_string($exception['message'] ?? null)) {
+                $exception['message'] = $scrubber->scrubCardNumbers($exception['message']);
+            }
+
+            return $exception;
+        });
+
+        return EventArray::mapFrames($event, static function (array $frame) use ($scrubber): array {
+            if (isset($frame['vars'])) {
+                $frame['vars'] = $scrubber->scrub($frame['vars']);
+            }
+
+            return $frame;
+        });
+    }
+
+    /**
+     * Makes sure that the JSON of the event is 1 MiB or less. It removes the
+     * least useful data first.
+     *
+     * @param  array<mixed>  $event
+     * @return array<mixed>|null
+     */
+    private function fitSize(array $event): ?array
+    {
+        /** @var list<Closure(array<mixed>): array<mixed>> $steps */
+        $steps = [
+            static fn(array $event): array => EventArray::mapFrames($event, static function (array $frame): array {
+                unset($frame['vars']);
+
+                return $frame;
+            }),
+            static fn(array $event): array => EventArray::mapKey($event, 'request', static function (array $request): array {
+                if (array_key_exists('body', $request)) {
+                    unset($request['body']);
+                    $request['body_omitted'] = 'too_large';
+                }
+
+                return $request;
+            }),
+            static fn(array $event): array => EventArray::mapKey($event, 'breadcrumbs', static fn(array $crumbs): array => array_slice($crumbs, -10)),
+            static function (array $event): array {
+                if (isset($event['extra'])) {
+                    $event['extra'] = ['_rustybar' => 'The SDK removed extra because the event was larger than 1 MiB.'];
+                }
+
+                return $event;
+            },
+            static fn(array $event): array => EventArray::mapFrames($event, static function (array $frame): array {
+                unset($frame['context']);
+
+                return $frame;
+            }),
+        ];
+        if (strlen(self::encode($event)) <= self::MAX_EVENT_BYTES) {
+            return $event;
+        }
+        foreach ($steps as $step) {
+            $event = $step($event);
+            if (strlen(self::encode($event)) <= self::MAX_EVENT_BYTES) {
+                return $event;
+            }
+        }
+        $this->logger->error('The SDK dropped an event that was larger than 1 MiB after it removed optional data.');
+
+        return null;
+    }
+
+    /**
+     * @param  array<mixed>  $value
+     */
+    private static function encode(array $value): string
+    {
+        return (string) json_encode($value, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR);
+    }
+
+    /**
+     * @param  array{type: string, id: string, data: array<mixed>}  $item
+     */
+    private function enqueue(array $item): void
+    {
+        $size = strlen(self::encode($item['data']));
+        $this->buffer[] = $item;
+        $this->bufferBytes += $size;
+        $this->bufferSince ??= microtime(true);
+        if (count($this->buffer) > self::MAX_BUFFER) {
+            array_shift($this->buffer);
+        }
+        if ($this->options->effectiveMode() === 'worker' && (
+            count($this->buffer) >= self::WORKER_MAX_ITEMS
+            || $this->bufferBytes >= self::WORKER_MAX_BYTES
+            || microtime(true) - $this->bufferSince >= self::WORKER_MAX_SECONDS
+        )) {
+            $this->flush();
+        }
+    }
+
+    private function makeTransport(): TransportInterface
+    {
+        if ($this->options->transport !== null) {
+            return $this->options->transport;
+        }
+        if (! $this->options->enabled) {
+            return new NullTransport();
+        }
+        if ($this->options->url === null || $this->options->key === null) {
+            $this->logger->error('The SDK has no URL or no key, so it sends nothing. Set RUSTYBAR_URL and RUSTYBAR_KEY.');
+
+            return new NullTransport();
+        }
+        if (! preg_match('/^rb[sp]_[0-9a-f]{32}$/', $this->options->key)) {
+            $this->logger->error('The key does not have the form rbs_ plus 32 hex characters. The server will refuse it.');
+        } elseif (str_starts_with($this->options->key, 'rbp_')) {
+            $this->logger->error('The key is a browser key (rbp_). A PHP app must use the server key (rbs_).');
+        }
+
+        return new HttpTransport($this->options, $this->state, $this->logger, $this->options->httpClient);
+    }
+}

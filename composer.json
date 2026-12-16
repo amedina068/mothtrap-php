@@ -1,0 +1,60 @@
+{
+    "name": "rustybar/rustybar-php",
+    "description": "The PHP SDK of rustybar, a self-hosted error tracker. It sends errors and log messages with the rustybar ingest protocol v1.",
+    "type": "library",
+    "keywords": ["rustybar", "errors", "error-tracking", "exceptions", "logging", "monitoring", "sdk"],
+    "license": "MIT",
+    "authors": [
+        {
+            "name": "Alejandro Medina",
+            "homepage": "https://amedina.me"
+        }
+    ],
+    "homepage": "https://github.com/amedina068/rustybar-sdks/tree/main/php/rustybar-php",
+    "support": {
+        "issues": "https://github.com/amedina068/rustybar-sdks/issues",
+        "source": "https://github.com/amedina068/rustybar-sdks"
+    },
+    "require": {
+        "php": "^8.2",
+        "ext-json": "*"
+    },
+    "require-dev": {
+        "laravel/pint": "^1.18",
+        "opis/json-schema": "^2.4",
+        "opis/string": "^2.1",
+        "phpstan/phpstan": "^2.1",
+        "phpunit/phpunit": "^11.5 || ^12.0 || ^13.0"
+    },
+    "suggest": {
+        "ext-curl": "The transport uses curl when it is present, else PHP streams.",
+        "ext-zlib": "The transport compresses a body larger than 1 KiB with gzip.",
+        "ext-mbstring": "The serializer cuts long strings at a character boundary."
+    },
+    "autoload": {
+        "psr-4": {
+            "Rustybar\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Rustybar\\Tests\\": "tests/"
+        }
+    },
+    "scripts": {
+        "test": "phpunit",
+        "lint": "pint --test",
+        "format": "pint",
+        "analyse": "phpstan analyse --memory-limit=1G"
+    },
+    "extra": {
+        "branch-alias": {
+            "dev-main": "0.1.x-dev"
+        }
+    },
+    "config": {
+        "sort-packages": true
+    },
+    "minimum-stability": "stable",
+    "prefer-stable": true
+}
