@@ -197,6 +197,38 @@ final class ClientTest extends TestCase
         self::assertArrayNotHasKey('tags', $events[1]);
     }
 
+    public function test_push_scope_starts_with_no_breadcrumbs_and_pop_goes_back(): void
+    {
+        $client = $this->client();
+        $client->getScope()->setTag('worker', 'yes');
+        $client->addBreadcrumb('before the job');
+        $client->pushScope()->setTag('job', 'first');
+        $client->addBreadcrumb('in the job');
+        $client->captureMessage('in the job');
+        $client->popScope();
+        $client->captureMessage('after the job');
+        $client->flush();
+        [$inJob, $after] = $this->transport->events();
+
+        self::assertSame(['in the job'], array_column($inJob['breadcrumbs'], 'message'));
+        self::assertSame(['worker' => 'yes', 'job' => 'first'], $inJob['tags']);
+        self::assertSame(['before the job'], array_column($after['breadcrumbs'], 'message'));
+        self::assertSame(['worker' => 'yes'], $after['tags']);
+    }
+
+    public function test_more_fields_go_into_the_event(): void
+    {
+        $client = $this->client();
+        $client->captureMessage('x', Level::Error, [], ['logger' => 'stack', 'extra' => ['a' => 1]]);
+        $client->captureException(new RuntimeException('y'), [], null, ['logger' => 'stack']);
+        $client->flush();
+        [$message, $exception] = $this->transport->events();
+
+        self::assertSame('stack', $message['logger']);
+        self::assertSame(['a' => 1], $message['extra']);
+        self::assertSame('stack', $exception['logger']);
+    }
+
     public function test_the_user_has_only_the_id_by_default(): void
     {
         $client = $this->client();

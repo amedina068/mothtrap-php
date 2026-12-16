@@ -168,12 +168,37 @@ final class Client
     }
 
     /**
+     * Starts a new scope: a copy of the current scope with no breadcrumbs.
+     * A queue worker starts one for each job, so the data of one job does
+     * not go into the events of the next job.
+     */
+    public function pushScope(): Scope
+    {
+        $this->scopeStack[] = $this->scope;
+        $this->scope = (clone $this->scope)->clearBreadcrumbs();
+
+        return $this->scope;
+    }
+
+    /**
+     * Goes back to the scope before the last pushScope().
+     */
+    public function popScope(): void
+    {
+        $previous = array_pop($this->scopeStack);
+        if ($previous !== null) {
+            $this->scope = $previous;
+        }
+    }
+
+    /**
      * Captures an exception. The SDK drops a second capture of the same
      * exception object.
      *
      * @param  array{type?: string, handled?: bool, synthetic?: bool, data?: array<string, mixed>}  $mechanism
+     * @param  array<string, mixed>  $fields  More event fields, for example logger or extra.
      */
-    public function captureException(Throwable $throwable, array $mechanism = [], ?Level $level = null): ?string
+    public function captureException(Throwable $throwable, array $mechanism = [], ?Level $level = null, array $fields = []): ?string
     {
         try {
             if (! $this->options->enabled) {
@@ -191,7 +216,7 @@ final class Client
             $mechanism = ['type' => $mechanism['type'] ?? 'generic', 'handled' => $mechanism['handled'] ?? true] + $mechanism;
             $event = $this->events->fromThrowable($throwable, $mechanism, $level ?? Level::Error);
 
-            return $this->captureEvent($event, $throwable);
+            return $this->captureEvent(array_replace($event, $fields), $throwable);
         } catch (Throwable $error) {
             $this->logger->error('captureException failed: ' . $error->getMessage());
 
@@ -212,8 +237,9 @@ final class Client
      * $params, and the event keeps the template for the grouping.
      *
      * @param  array<array-key, mixed>  $params
+     * @param  array<string, mixed>  $fields  More event fields, for example logger or extra.
      */
-    public function captureMessage(string $message, Level|string $level = Level::Info, array $params = []): ?string
+    public function captureMessage(string $message, Level|string $level = Level::Info, array $params = [], array $fields = []): ?string
     {
         try {
             if (! $this->options->enabled) {
@@ -221,7 +247,7 @@ final class Client
             }
             $level = is_string($level) ? Level::fromLogLevel($level) : $level;
 
-            return $this->captureEvent($this->events->fromMessage($message, $level, $params));
+            return $this->captureEvent(array_replace($this->events->fromMessage($message, $level, $params), $fields));
         } catch (Throwable $error) {
             $this->logger->error('captureMessage failed: ' . $error->getMessage());
 
