@@ -6,10 +6,12 @@ namespace Rustybar;
 
 use BackedEnum;
 use Closure;
+use Countable;
 use DateTimeInterface;
 use JsonSerializable;
 use SplObjectStorage;
 use Throwable;
+use Traversable;
 use UnitEnum;
 
 /**
@@ -31,6 +33,12 @@ final class Serializer
 
     public const TRUNCATED = '[Truncated]';
 
+    /**
+     * True while the SDK captures a fatal error at shutdown. Then the
+     * serializer runs no code of the app (audit P8).
+     */
+    private static bool $safe = false;
+
     private int $nodes = 0;
 
     /** @var SplObjectStorage<object, true> */
@@ -51,6 +59,27 @@ final class Serializer
     public static function value(mixed $value, int $maxDepth = self::MAX_DEPTH): mixed
     {
         return (new self($maxDepth))->serialize($value);
+    }
+
+    /**
+     * Runs the callback in the safe mode: the serializer calls no method of
+     * an object of the app, for example jsonSerialize() or count(). It reads
+     * only the public properties. The fatal-error path at shutdown uses it.
+     *
+     * @template T
+     *
+     * @param  callable(): T  $callback
+     * @return T
+     */
+    public static function safely(callable $callback): mixed
+    {
+        $previous = self::$safe;
+        self::$safe = true;
+        try {
+            return $callback();
+        } finally {
+            self::$safe = $previous;
+        }
     }
 
     /**
@@ -173,16 +202,19 @@ final class Serializer
 
         $this->path[$value] = true;
         try {
-            if ($value instanceof JsonSerializable) {
+            if (! self::$safe) {
                 try {
-                    return $this->serialize($value->jsonSerialize(), $depth);
+                    $special = $this->serializeAppObject($value, $depth);
                 } catch (Throwable) {
                     return '[' . self::className($value) . ']';
+                }
+                if ($special !== null) {
+                    return $special;
                 }
             }
 
             $properties = get_object_vars($value);
-            if ($properties === []) {
+            if ($properties === [] || $value instanceof JsonSerializable) {
                 return '[' . self::className($value) . ']';
             }
 
@@ -190,5 +222,71 @@ final class Serializer
         } finally {
             unset($this->path[$value]);
         }
+    }
+
+    /**
+     * Serializes an object with methods of the app, with a cost limit
+     * (audit P8). Returns null when the object has no special form.
+     *
+     * - An Eloquent model gives its attributes, with no hidden attribute.
+     *   The serializer does not call toArray(), so no accessor and no
+     *   relation runs a query.
+     * - A Countable object with more than 100 items gives its first 100
+     *   items through its iterator. The serializer does not call
+     *   jsonSerialize(), so a large collection costs little memory.
+     * - Any other JsonSerializable object gives jsonSerialize().
+     */
+    private function serializeAppObject(object $value, int $depth): mixed
+    {
+        // An Eloquent model, by its methods. The core package does not need
+        // Laravel.
+        if ($value instanceof \ArrayAccess && method_exists($value, 'getConnectionName') && method_exists($value, 'getAttributes') && method_exists($value, 'getHidden')) {
+            $attributes = $value->getAttributes();
+            $hidden = $value->getHidden();
+            if (is_array($attributes)) {
+                if (is_array($hidden)) {
+                    $attributes = array_diff_key($attributes, array_flip(array_filter($hidden, 'is_string')));
+                }
+
+                return ['__class' => self::className($value)] + $this->serializeArray($attributes, $depth);
+            }
+        }
+        if ($value instanceof Countable && $value instanceof JsonSerializable && count($value) > $this->maxKeys) {
+            if (! $value instanceof Traversable) {
+                return sprintf('[%s with %d items]', self::className($value), count($value));
+            }
+            $items = [];
+            foreach ($value as $key => $item) {
+                if (count($items) >= $this->maxKeys) {
+                    break;
+                }
+                $items[] = [$key, $item];
+            }
+            $isList = true;
+            foreach ($items as $index => [$key]) {
+                if ($key !== $index) {
+                    $isList = false;
+                    break;
+                }
+            }
+            $array = [];
+            foreach ($items as [$key, $item]) {
+                $array[$isList ? count($array) : (is_int($key) || is_string($key) ? $key : count($array))] = $item;
+            }
+            $out = $this->serializeArray($array, $depth);
+            $more = count($value) - count($items);
+            if ($isList) {
+                $out[] = sprintf('[%d more items]', $more);
+            } else {
+                $out['...'] = sprintf('[%d more keys]', $more);
+            }
+
+            return $out;
+        }
+        if ($value instanceof JsonSerializable) {
+            return $this->serialize($value->jsonSerialize(), $depth);
+        }
+
+        return null;
     }
 }

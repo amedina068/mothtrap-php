@@ -39,6 +39,9 @@ final class Release
                 return null;
             }
             $gitDir = str_starts_with($match[1], '/') ? trim($match[1]) : dirname($gitDir) . '/' . trim($match[1]);
+            if (! self::isGitDir($gitDir)) {
+                return null;
+            }
         }
         $head = @file_get_contents($gitDir . '/HEAD');
         if ($head === false) {
@@ -52,10 +55,18 @@ final class Release
             return null;
         }
         $ref = $match[1];
+        // A ref is a path under the git folder, for example refs/heads/main
+        // (audit P13).
+        if (preg_match('#^refs/[A-Za-z0-9._/-]+$#', $ref) !== 1 || str_contains($ref, '..')) {
+            return null;
+        }
         $commonDir = $gitDir;
         $common = @file_get_contents($gitDir . '/commondir');
         if ($common !== false) {
             $commonDir = str_starts_with(trim($common), '/') ? trim($common) : $gitDir . '/' . trim($common);
+            if (! self::isGitDir($commonDir)) {
+                return null;
+            }
         }
         foreach ([$gitDir, $commonDir] as $dir) {
             $sha = @file_get_contents($dir . '/' . $ref);
@@ -69,5 +80,19 @@ final class Release
         }
 
         return null;
+    }
+
+    /**
+     * True when the real path of the folder has a ".git" part, for example
+     * /app/.git or /main/.git/worktrees/feature. A worktree and a submodule
+     * point into the .git folder of another checkout, so the folder can be
+     * outside the project. A gitdir pointer to any other folder is refused
+     * (audit P13).
+     */
+    private static function isGitDir(string $dir): bool
+    {
+        $real = realpath($dir);
+
+        return $real !== false && is_dir($real) && in_array('.git', explode(DIRECTORY_SEPARATOR, $real), true);
     }
 }

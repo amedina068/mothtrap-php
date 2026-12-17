@@ -6,6 +6,9 @@ namespace Rustybar\Http;
 
 final class HttpResponse
 {
+    /** The clients keep at most this many bytes of a body (audit P12). */
+    public const MAX_BODY_BYTES = 64 * 1024;
+
     /** @var array<string, string> */
     public readonly array $headers;
 

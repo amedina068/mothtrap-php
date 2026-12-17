@@ -122,10 +122,10 @@ Each method does nothing before `init()`. Each method catches its own errors. Th
 | `register_error_handlers` | `true` | Registers the three PHP handlers. |
 | `error_types` | `E_ALL` | The PHP errors that the error handler reads. |
 | `capture_error_types` | `0` | The PHP errors that become events. The other errors become breadcrumbs. |
-| `flush_after_response` | `true` | Under PHP-FPM, ends the response before the send. |
+| `flush_after_response` | `true` | Under PHP-FPM, ends the response before the send. It has no effect in other servers, in the CLI and in queue workers. |
 | `logger` | `error_log()` | `fn (string $message): void`. The SDK logs its own problems here, one time for each message. |
 | `transport` | the HTTP transport | A `TransportInterface`. `MemoryTransport` keeps the events for the tests of an app. |
-| `state_store` | in the process | A `StateStoreInterface` for the turn-off state and the rate limits. |
+| `state_store` | in the process | A `StateStoreInterface` for the turn-off state and the rate limits. The key names in the store have a hash of the URL and the key, so two apps on one store do not share the state. |
 
 ## Privacy defaults
 
@@ -151,6 +151,11 @@ The scrubber has these rules in addition to the default PII rules of the server:
 - A frame has the function that holds its line. The throw frame has the function that threw. The oldest frame (the main script) has no function.
 - PHP 8.4 puts the file of a closure into its name. The SDK makes that path relative to the project root, so a new deploy folder does not change the name.
 - The serializer stops at depth 5, at 1,024 characters for each string and at 100 keys for each array. An event is at most 1 MiB.
+- The serializer reads an Eloquent model through its attributes, with no hidden attribute. It does not call `toArray()`, so no accessor or relation runs a query.
+- A `Countable` object with more than 100 items gives its first 100 items. The serializer does not call its `jsonSerialize()`.
+- For a fatal error at shutdown, the serializer calls no method of the objects of the app. It reads only their public properties.
+- A breadcrumb keeps a serialized copy of its data, not the live objects.
+- A capture inside `before_send`, an event processor or a log handler of the SDK is dropped. So the capture does not recurse.
 
 ## Sending and retries
 
@@ -158,10 +163,12 @@ The scrubber has these rules in addition to the default PII rules of the server:
 |---|---|
 | `202`, `422` | Done. The SDK never sends a rejected item again. |
 | A network error, `408`, `500`, `502`, `503`, `504` | A worker retries 3 times with a random wait of up to 1, 2 and 4 seconds. A web request does not retry. |
-| `429` | Waits for `Retry-After` when it is 10 seconds or less (worker only). Until then, the SDK drops new events of the blocked types. |
+| `429` | Waits for `Retry-After` when it is 10 seconds or less (worker only). Until then, the SDK drops new events of the blocked types. A block is at most 300 seconds. |
 | `413` | Splits the batch in two halves one time. |
 | `400`, `415` | Drops the batch and logs one error. |
 | `401`, `403`, `404`, `405` | Turns off the client for 10 minutes and logs one error. |
+
+The requests and the waits of one batch take at most 15 seconds. After that, the worker drops the batch. The SDK keeps at most 64 KiB of the body of an answer. The stream client stops the read at `timeout`.
 
 ## Troubleshooting
 

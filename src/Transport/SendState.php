@@ -11,25 +11,38 @@ final class SendState
 {
     public const TURN_OFF_SECONDS = 600;
 
-    private const DISABLED = 'rustybar.disabled';
+    /** The longest block of a rate limit or of Retry-After (audit P11). */
+    public const MAX_BLOCK_SECONDS = 300;
 
-    private const LIMITS = 'rustybar.limits';
+    private readonly string $disabledKey;
+
+    private readonly string $limitsKey;
 
     /** @var array<string, int> */
     private array $dropped = [];
 
-    public function __construct(private readonly StateStoreInterface $store) {}
+    /**
+     * @param  string  $namespace  Goes into the key names of the store, so that
+     *                             two apps on one cache do not share the state.
+     *                             The client uses sha1 of the URL and the key.
+     */
+    public function __construct(private readonly StateStoreInterface $store, string $namespace = '')
+    {
+        $prefix = $namespace === '' ? 'rustybar.' : 'rustybar.' . $namespace . '.';
+        $this->disabledKey = $prefix . 'disabled';
+        $this->limitsKey = $prefix . 'limits';
+    }
 
     public function disabledReason(): ?string
     {
-        $value = $this->safeGet(self::DISABLED);
+        $value = $this->safeGet($this->disabledKey);
 
         return is_string($value) ? $value : null;
     }
 
     public function disable(string $reason): void
     {
-        $this->safeSet(self::DISABLED, $reason, self::TURN_OFF_SECONDS);
+        $this->safeSet($this->disabledKey, $reason, self::TURN_OFF_SECONDS);
     }
 
     /**
@@ -39,12 +52,13 @@ final class SendState
      */
     public function block(array $types, float $seconds): void
     {
+        $seconds = max(0.0, min($seconds, (float) self::MAX_BLOCK_SECONDS));
         $limits = $this->limits();
         $until = microtime(true) + $seconds;
         foreach ($types === [] ? ['*'] : $types as $type) {
             $limits[$type] = max($limits[$type] ?? 0.0, $until);
         }
-        $this->safeSet(self::LIMITS, $limits, (int) ceil(max(1.0, $seconds)));
+        $this->safeSet($this->limitsKey, $limits, (int) ceil(max(1.0, $seconds)));
     }
 
     public function isBlocked(string $type): bool
@@ -97,7 +111,7 @@ final class SendState
      */
     private function limits(): array
     {
-        $value = $this->safeGet(self::LIMITS);
+        $value = $this->safeGet($this->limitsKey);
         if (! is_array($value)) {
             return [];
         }

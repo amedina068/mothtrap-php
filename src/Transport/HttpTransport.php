@@ -28,6 +28,9 @@ final class HttpTransport implements TransportInterface
 
     public const GZIP_OVER = 1024;
 
+    /** The total time of the requests and the waits of one batch (audit P12). */
+    public const MAX_RETRY_SECONDS = 15.0;
+
     private const TURN_OFF_STATUSES = [401, 403, 404, 405];
 
     private const RETRY_STATUSES = [408, 500, 502, 503, 504];
@@ -130,6 +133,10 @@ final class HttpTransport implements TransportInterface
         $ids = array_map(static fn(array $item): string => $item['id'], $items);
         $retries = $this->options->effectiveMode() === 'worker' ? $this->options->maxRetries : 0;
         $attempt = 0;
+        $spent = 0.0;
+        $canWait = static function (float $wait) use (&$spent): bool {
+            return $spent + $wait <= self::MAX_RETRY_SECONDS;
+        };
 
         while (true) {
             $attempt++;
@@ -151,11 +158,15 @@ final class HttpTransport implements TransportInterface
                 }
             }
 
+            $started = microtime(true);
             try {
                 $response = $this->http->post($this->endpoint(), $headers, $body, $this->options->timeout, $this->options->connectTimeout);
             } catch (NetworkException $error) {
-                if ($attempt <= $retries) {
-                    ($this->sleep)($this->backoff($attempt));
+                $spent += microtime(true) - $started;
+                $wait = $this->backoff($attempt);
+                if ($attempt <= $retries && $canWait($wait)) {
+                    $spent += $wait;
+                    ($this->sleep)($wait);
 
                     continue;
                 }
@@ -164,6 +175,7 @@ final class HttpTransport implements TransportInterface
                 return [new SendResult(null, 'network_error', $error->getMessage(), ids: $ids, attempts: $attempt)];
             }
 
+            $spent += microtime(true) - $started;
             $json = $response->json();
             $error = is_array($json['error'] ?? null) ? $json['error'] : [];
             $code = is_string($error['code'] ?? null) ? $error['code'] : null;
@@ -181,7 +193,8 @@ final class HttpTransport implements TransportInterface
                 if (! $this->state->applyRateLimitHeader($response->header('rustybar-rate-limits'))) {
                     $this->state->block([], $wait);
                 }
-                if ($attempt <= $retries && $wait <= $this->options->maxRetryWait) {
+                if ($attempt <= $retries && $wait <= $this->options->maxRetryWait && $canWait($wait)) {
+                    $spent += $wait;
                     ($this->sleep)($wait);
 
                     continue;
@@ -191,9 +204,11 @@ final class HttpTransport implements TransportInterface
             }
 
             if (in_array($status, self::RETRY_STATUSES, true)) {
-                if ($attempt <= $retries) {
-                    $wait = self::retryAfter($response->header('retry-after'));
-                    ($this->sleep)($wait !== null ? min($wait, $this->options->maxRetryWait) : $this->backoff($attempt));
+                $wait = self::retryAfter($response->header('retry-after'));
+                $wait = $wait !== null ? min($wait, $this->options->maxRetryWait) : $this->backoff($attempt);
+                if ($attempt <= $retries && $canWait($wait)) {
+                    $spent += $wait;
+                    ($this->sleep)($wait);
 
                     continue;
                 }
@@ -261,7 +276,8 @@ final class HttpTransport implements TransportInterface
     }
 
     /**
-     * Reads Retry-After: whole seconds, or an HTTP date.
+     * Reads Retry-After: whole seconds, or an HTTP date. The wait is at most
+     * 300 seconds (audit P11).
      */
     public static function retryAfter(?string $value): ?float
     {
@@ -270,11 +286,16 @@ final class HttpTransport implements TransportInterface
         }
         $value = trim($value);
         if (is_numeric($value)) {
-            return max(0.0, (float) $value);
+            $seconds = (float) $value;
+        } else {
+            $time = strtotime($value);
+            if ($time === false) {
+                return null;
+            }
+            $seconds = (float) ($time - time());
         }
-        $time = strtotime($value);
 
-        return $time === false ? null : max(0.0, (float) ($time - time()));
+        return max(0.0, min($seconds, (float) SendState::MAX_BLOCK_SECONDS));
     }
 
     private static function turnOffMessage(int $status, ?string $code, ?string $message): string
