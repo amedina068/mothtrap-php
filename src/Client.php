@@ -592,13 +592,29 @@ final class Client
     {
         $scrubber = $this->scrubber;
         $event = EventArray::mapKey($event, 'request', static function (array $request) use ($scrubber): array {
+            $form = false;
+            foreach (is_array($request['headers'] ?? null) ? $request['headers'] : [] as $name => $value) {
+                $lower = strtolower((string) $name);
+                if ($lower === 'content-type' && is_string($value)) {
+                    $form = str_starts_with(strtolower(trim($value)), 'application/x-www-form-urlencoded');
+                }
+            }
             foreach (['query', 'body', 'headers', 'env', 'cookies'] as $field) {
                 if (! isset($request[$field])) {
                     continue;
                 }
-                $request[$field] = $field === 'query' && is_string($request[$field])
-                    ? $scrubber->scrubQueryString($request[$field])
-                    : $scrubber->scrub($request[$field]);
+                $request[$field] = match (true) {
+                    $field === 'query' && is_string($request[$field]) => $scrubber->scrubQueryString($request[$field]),
+                    $field === 'body' && is_string($request[$field]) => $scrubber->scrubBody($request[$field], $form),
+                    default => $scrubber->scrub($request[$field]),
+                };
+            }
+            if (is_array($request['headers'] ?? null)) {
+                foreach ($request['headers'] as $name => $value) {
+                    if (is_string($value) && in_array(strtolower((string) $name), ['referer', 'origin'], true)) {
+                        $request['headers'][$name] = $scrubber->scrubUrl($value);
+                    }
+                }
             }
             if (is_string($request['url'] ?? null)) {
                 $request['url'] = $scrubber->scrubUrl($request['url']);
@@ -610,6 +626,16 @@ final class Client
             if (isset($event[$field])) {
                 $event[$field] = $scrubber->scrub($event[$field]);
             }
+        }
+        if (is_array($event['tags'] ?? null)) {
+            foreach ($event['tags'] as $key => $value) {
+                $event['tags'][$key] = $scrubber->isSensitive((string) $key)
+                    ? Scrubber::FILTERED
+                    : (is_string($value) ? $scrubber->scrubText($value) : $value);
+            }
+        }
+        if (is_string($event['transaction'] ?? null)) {
+            $event['transaction'] = $scrubber->scrubPath($scrubber->scrubText($event['transaction']));
         }
         $event = EventArray::mapKey($event, 'user', static function (array $user) use ($scrubber): array {
             if (isset($user['data'])) {
@@ -626,21 +652,27 @@ final class Client
                 }
             }
             if (is_string($crumb['message'] ?? null)) {
-                $crumb['message'] = $scrubber->scrubCardNumbers($crumb['message']);
+                $crumb['message'] = $scrubber->scrubText($crumb['message']);
             }
 
             return $crumb;
         });
         $event = EventArray::mapKey($event, 'message', static function (array $message) use ($scrubber): array {
             if (is_string($message['formatted'] ?? null)) {
-                $message['formatted'] = $scrubber->scrubCardNumbers($message['formatted']);
+                $message['formatted'] = $scrubber->scrubText($message['formatted']);
+            }
+            if (isset($message['params'])) {
+                $message['params'] = $scrubber->scrubDeep($message['params']);
             }
 
             return $message;
         });
         $event = EventArray::mapEach($event, 'exceptions', static function (array $exception) use ($scrubber): array {
             if (is_string($exception['message'] ?? null)) {
-                $exception['message'] = $scrubber->scrubCardNumbers($exception['message']);
+                $exception['message'] = $scrubber->scrubText($exception['message']);
+            }
+            if (is_array($exception['mechanism'] ?? null) && isset($exception['mechanism']['data'])) {
+                $exception['mechanism']['data'] = $scrubber->scrub($exception['mechanism']['data']);
             }
 
             return $exception;
@@ -649,6 +681,19 @@ final class Client
         return EventArray::mapFrames($event, static function (array $frame) use ($scrubber): array {
             if (isset($frame['vars'])) {
                 $frame['vars'] = $scrubber->scrub($frame['vars']);
+            }
+            if (is_array($frame['context'] ?? null)) {
+                foreach (['pre', 'post'] as $side) {
+                    if (is_array($frame['context'][$side] ?? null)) {
+                        $frame['context'][$side] = array_map(
+                            static fn(mixed $line): mixed => is_string($line) ? $scrubber->scrubText($line) : $line,
+                            $frame['context'][$side],
+                        );
+                    }
+                }
+                if (is_string($frame['context']['line'] ?? null)) {
+                    $frame['context']['line'] = $scrubber->scrubText($frame['context']['line']);
+                }
             }
 
             return $frame;

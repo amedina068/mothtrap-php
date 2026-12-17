@@ -4,6 +4,14 @@ All notable changes to `rustybar/rustybar-php` are in this file. The format foll
 
 ## [Unreleased]
 
+### Security
+
+- The scrubber filters secret values in free text: email addresses, `Bearer` tokens, JSON Web Tokens, rustybar keys, bcrypt and Argon2 hashes, URL passwords and `key=value` pairs with a sensitive key. The free text is the exception messages, the messages, the breadcrumb messages, the message params, the tags, the transaction, a body string, the query values and the source lines (audit P1, P4, P15).
+- New sensitive key words: `signature`, `jwt`, `bearer`, `sessid`, `dsn`, `sig`, `otp`, `pin`, `sid`, `code` and `key` (audit P3).
+- A nested query parameter keeps its key name, for example `user[password]`, so the scrubber filters it (audit P2).
+- The `Referer` and `Origin` headers get the URL rules. `X-Forwarded-For` needs `send_user_ip` or its name in `request_headers` (audit P3).
+- A JSON body that does not parse gets the key rules on its keys. A placeholder with a sensitive name is not filled. A token-like part of a URL path becomes `[Filtered]` (audit P4).
+
 ## [0.1.0] - not released
 
 ### Added
