@@ -4,6 +4,10 @@ All notable changes to `rustybar/rustybar-php` are in this file. The format foll
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-16
+
+This release fixes the PHP findings of the SDK security audit of 2026-12-16.
+
 ### Added
 
 - `Client::reset()` goes back to the base scope and clears it. Use it at the start of each request in a long-running server (audit P17).
