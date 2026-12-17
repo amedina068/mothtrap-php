@@ -9,7 +9,7 @@ namespace Rustybar\Http;
  */
 final class CurlClient implements HttpClientInterface
 {
-    public function post(string $url, array $headers, string $body, float $timeout, float $connectTimeout): HttpResponse
+    public function post(string $url, #[\SensitiveParameter] array $headers, string $body, float $timeout, float $connectTimeout): HttpResponse
     {
         $handle = curl_init($url);
         if ($handle === false) {
@@ -30,6 +30,9 @@ final class CurlClient implements HttpClientInterface
             CURLOPT_TIMEOUT_MS => max(1, (int) round($timeout * 1000)),
             CURLOPT_CONNECTTIMEOUT_MS => max(1, (int) round($connectTimeout * 1000)),
             CURLOPT_FOLLOWLOCATION => false,
+            // Only HTTP and HTTPS (audit P7).
+            CURLOPT_PROTOCOLS => CURLPROTO_HTTP | CURLPROTO_HTTPS,
+            CURLOPT_REDIR_PROTOCOLS => CURLPROTO_HTTP | CURLPROTO_HTTPS,
             CURLOPT_HEADERFUNCTION => static function ($curl, string $line) use (&$received): int {
                 $parts = explode(':', $line, 2);
                 if (count($parts) === 2) {

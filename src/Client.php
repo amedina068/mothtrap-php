@@ -794,6 +794,12 @@ final class Client
 
             return new NullTransport();
         }
+        $problem = Options::urlProblem($this->options->url);
+        if ($problem !== null) {
+            $this->logger->error($problem . ' The SDK is off.');
+
+            return new NullTransport();
+        }
         if (! preg_match('/^rb[sp]_[0-9a-f]{32}$/', $this->options->key)) {
             $this->logger->error('The key does not have the form rbs_ plus 32 hex characters. The server will refuse it.');
         } elseif (str_starts_with($this->options->key, 'rbp_')) {

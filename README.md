@@ -89,8 +89,8 @@ Each method does nothing before `init()`. Each method catches its own errors. Th
 
 | Option | Default | Effect |
 |---|---|---|
-| `url` | `RUSTYBAR_URL` | The base URL of the rustybar server. |
-| `key` | `RUSTYBAR_KEY` | The server key of the project (`rbs_...`). |
+| `url` | `RUSTYBAR_URL` | The base URL of the rustybar server. It must start with `https://`. The SDK accepts `http://` only for `localhost`, `127.0.0.1`, `::1` and `*.test`. A URL with a user name or a password is not valid. If the URL is not valid, the SDK logs one error and sends nothing. |
+| `key` | `RUSTYBAR_KEY` | The server key of the project (`rbs_...`). `var_dump()`, `print_r()`, `dd()` and `json_encode()` of the options show `[Filtered]` in place of the key. `var_export()` shows the key, so do not use it on the options. |
 | `enabled` | `true` | `false` turns off all sends. Use it in tests. |
 | `environment` | `RUSTYBAR_ENVIRONMENT`, else `production` | The environment of the events. |
 | `release` | `RUSTYBAR_RELEASE`, else the commit of `.git/HEAD` | The release of the events. The SDK reads the git files and runs no command. |
@@ -176,6 +176,8 @@ The SDK logs one line for each problem, with the prefix `[rustybar]`.
 | `server_key_in_browser` | The request had an `Origin` header. | A PHP app does not send `Origin`. Look for a proxy that adds it. |
 | `unknown_version`, or a plain `404` | The server is older than v0.4.0, or the URL is wrong. | Upgrade rustybar, or correct `RUSTYBAR_URL`. |
 | `rate_limited` | The key is over its limit. | Raise the limit of the key, or lower `sample_rate`. |
+| "The URL must start with https://" | `RUSTYBAR_URL` uses `http://` for a host that is not local. | Use `https://`. |
+| "The URL has user info" | `RUSTYBAR_URL` has a user name or a password. | Remove them from the URL. |
 
 ## Development
 

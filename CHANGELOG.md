@@ -10,6 +10,8 @@ All notable changes to `rustybar/rustybar-php` are in this file. The format foll
 - New sensitive key words: `signature`, `jwt`, `bearer`, `sessid`, `dsn`, `sig`, `otp`, `pin`, `sid`, `code` and `key` (audit P3).
 - A nested query parameter keeps its key name, for example `user[password]`, so the scrubber filters it (audit P2).
 - The `Referer` and `Origin` headers get the URL rules. `X-Forwarded-For` needs `send_user_ip` or its name in `request_headers` (audit P3).
+- The URL must start with `https://`, or `http://` for `localhost`, `127.0.0.1`, `::1` and `*.test`. A URL with user info is not valid. If the URL is not valid, the SDK logs one error and turns off. The curl client accepts only HTTP and HTTPS, and the stream client refuses other schemes (audit P7).
+- `var_dump()`, `print_r()`, `dd()` and `json_encode()` of the options hide the key. The serializer shows the client, the options and the transport as their class name. The options and the HTTP headers are `#[\SensitiveParameter]` (audit P6).
 - A JSON body that does not parse gets the key rules on its keys. A placeholder with a sensitive name is not filled. A token-like part of a URL path becomes `[Filtered]` (audit P4).
 
 ## [0.1.0] - not released

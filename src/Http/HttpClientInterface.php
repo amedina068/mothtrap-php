@@ -13,5 +13,5 @@ interface HttpClientInterface
      *
      * @throws NetworkException when no answer arrived (connection error or timeout).
      */
-    public function post(string $url, array $headers, string $body, float $timeout, float $connectTimeout): HttpResponse;
+    public function post(string $url, #[\SensitiveParameter] array $headers, string $body, float $timeout, float $connectTimeout): HttpResponse;
 }

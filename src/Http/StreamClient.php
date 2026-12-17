@@ -11,8 +11,13 @@ namespace Rustybar\Http;
  */
 final class StreamClient implements HttpClientInterface
 {
-    public function post(string $url, array $headers, string $body, float $timeout, float $connectTimeout): HttpResponse
+    public function post(string $url, #[\SensitiveParameter] array $headers, string $body, float $timeout, float $connectTimeout): HttpResponse
     {
+        // The stream wrappers also open files. Only HTTP and HTTPS (audit P7).
+        $scheme = strtolower((string) parse_url($url, PHP_URL_SCHEME));
+        if ($scheme !== 'http' && $scheme !== 'https') {
+            throw new NetworkException('The URL must start with https:// or http://.');
+        }
         $lines = [];
         foreach ($headers as $name => $value) {
             $lines[] = $name . ': ' . $value;
