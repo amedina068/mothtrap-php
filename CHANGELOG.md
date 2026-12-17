@@ -4,6 +4,10 @@ All notable changes to `rustybar/rustybar-php` are in this file. The format foll
 
 ## [Unreleased]
 
+### Changed
+
+- Tests: the contract suite uses the `rustybar-protocol` tag `protocol-v1.0.6` (`.protocol-ref`). Before, it used `protocol-v1.0.3`. The SDK code does not change.
+
 ## [0.1.2] - 2026-12-17
 
 ### Changed
