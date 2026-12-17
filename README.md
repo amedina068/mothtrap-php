@@ -2,9 +2,7 @@
 
 The PHP SDK of [rustybar](https://github.com/amedina068/rustybar), a self-hosted error tracker. It sends errors and log messages to the rustybar ingest protocol v1.
 
-This package has no framework code. For a Laravel app, install [`rustybar/rustybar-laravel`](../rustybar-laravel) instead. It uses this package.
-
-> The source of this package is in the monorepo [amedina068/rustybar-sdks](https://github.com/amedina068/rustybar-sdks). The repo that Packagist reads is a read-only mirror. Send issues and pull requests to the monorepo.
+This package has no framework code. For a Laravel app, install [`rustybar/rustybar-laravel`](https://github.com/amedina068/rustybar-laravel) instead. It uses this package.
 
 ## Support
 
@@ -168,6 +166,31 @@ The SDK logs one line for each problem, with the prefix `[rustybar]`.
 | `server_key_in_browser` | The request had an `Origin` header. | A PHP app does not send `Origin`. Look for a proxy that adds it. |
 | `unknown_version`, or a plain `404` | The server is older than v0.4.0, or the URL is wrong. | Upgrade rustybar, or correct `RUSTYBAR_URL`. |
 | `rate_limited` | The key is over its limit. | Raise the limit of the key, or lower `sample_rate`. |
+
+## Development
+
+You need PHP 8.2 or later with Composer, Node 22.12 or later, and git.
+
+```sh
+git clone https://github.com/amedina068/rustybar-php.git
+cd rustybar-php
+composer install
+scripts/fetch-protocol.sh
+```
+
+`scripts/fetch-protocol.sh` clones the [rustybar-protocol](https://github.com/amedina068/rustybar-protocol) tag of `.protocol-ref` into `.rustybar-protocol/`. The tests validate each batch against its JSON Schema and send batches to its reference server.
+
+| Check | Command |
+|---|---|
+| Tests | `vendor/bin/phpunit` |
+| Format | `vendor/bin/pint --test` |
+| Static analysis (level max) | `vendor/bin/phpstan analyse` |
+| Version and CHANGELOG | `php scripts/check-version.php` |
+| Contract suite | `node .rustybar-protocol/contract/runner/run.mjs --root .` |
+
+The contract suite runs the `php-plain` driver of `contract/drivers/` against the scenarios of the pinned protocol tag. To test against a local checkout of rustybar-protocol, set `RUSTYBAR_PROTOCOL_DIR` to its folder for the tests, and run its runner with `--root .`.
+
+[`docs/RELEASING.md`](docs/RELEASING.md) describes the release to Packagist.
 
 ## License
 

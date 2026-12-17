@@ -7,7 +7,8 @@ namespace Rustybar\Tests\Support;
 use PHPUnit\Framework\Assert;
 
 /**
- * Starts the reference ingest server of contract/server in a Node process.
+ * Starts the reference ingest server of the pinned rustybar-protocol tag in a
+ * Node process. scripts/fetch-protocol.sh gets that tag.
  */
 final class ReferenceServer
 {
@@ -25,16 +26,27 @@ final class ReferenceServer
 
     private static ?string $url = null;
 
+    /**
+     * The checkout of rustybar-protocol: RUSTYBAR_PROTOCOL_DIR, else
+     * .rustybar-protocol/ in the root of this repo.
+     */
+    public static function protocolDir(): string
+    {
+        $dir = getenv('RUSTYBAR_PROTOCOL_DIR');
+
+        return is_string($dir) && $dir !== '' ? $dir : __DIR__ . '/../../.rustybar-protocol';
+    }
+
     public static function contractDir(): ?string
     {
-        $dir = realpath(__DIR__ . '/../../../../contract');
+        $dir = realpath(self::protocolDir() . '/contract');
 
         return $dir !== false && is_dir($dir . '/node_modules/ajv') ? $dir : null;
     }
 
     /**
      * Returns the URL of the server. Skips the test when Node or the
-     * dependencies of contract/ are missing.
+     * dependencies of the reference server are missing.
      */
     public static function url(): string
     {
@@ -43,7 +55,7 @@ final class ReferenceServer
         }
         $dir = self::contractDir();
         if ($dir === null) {
-            Assert::markTestSkipped('Run "npm ci" in contract/ to start the reference server.');
+            Assert::markTestSkipped('Run scripts/fetch-protocol.sh to start the reference server.');
         }
         $process = proc_open(['node', $dir . '/server/cli.mjs', '--port', '0'], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
         if (! is_resource($process)) {

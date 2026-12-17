@@ -9,22 +9,23 @@ use Opis\JsonSchema\Validator;
 use PHPUnit\Framework\Assert;
 
 /**
- * Validates batches against protocol/ingest-v1.schema.json.
+ * Validates batches against protocol/ingest-v1.schema.json of the pinned
+ * rustybar-protocol tag. scripts/fetch-protocol.sh gets that tag.
  */
 final class Schema
 {
     private static ?Validator $validator = null;
 
-    private const ID = 'https://github.com/amedina068/rustybar-sdks/raw/main/protocol/ingest-v1.schema.json';
+    private const ID = 'https://github.com/amedina068/rustybar-protocol/raw/main/protocol/ingest-v1.schema.json';
 
     public static function path(): string
     {
-        foreach ([__DIR__ . '/../../../../protocol/ingest-v1.schema.json', __DIR__ . '/../../protocol/ingest-v1.schema.json'] as $path) {
-            if (is_file($path)) {
-                return $path;
-            }
+        $path = ReferenceServer::protocolDir() . '/protocol/ingest-v1.schema.json';
+        if (! is_file($path)) {
+            Assert::fail('protocol/ingest-v1.schema.json is missing. Run scripts/fetch-protocol.sh.');
         }
-        Assert::fail('protocol/ingest-v1.schema.json is missing.');
+
+        return $path;
     }
 
     private static function validator(): Validator

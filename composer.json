@@ -10,10 +10,10 @@
             "homepage": "https://amedina.me"
         }
     ],
-    "homepage": "https://github.com/amedina068/rustybar-sdks/tree/main/php/rustybar-php",
+    "homepage": "https://github.com/amedina068/rustybar-php",
     "support": {
-        "issues": "https://github.com/amedina068/rustybar-sdks/issues",
-        "source": "https://github.com/amedina068/rustybar-sdks"
+        "issues": "https://github.com/amedina068/rustybar-php/issues",
+        "source": "https://github.com/amedina068/rustybar-php"
     },
     "require": {
         "php": "^8.2",

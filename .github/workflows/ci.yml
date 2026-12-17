@@ -1,0 +1,85 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Tests on PHP ${{ matrix.php }} (${{ matrix.stability }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ['8.2', '8.3', '8.4', '8.5']
+        stability: [prefer-stable]
+        include:
+          - php: '8.2'
+            stability: prefer-lowest
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node for the reference server
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: lts/*
+
+      - name: Set up PHP
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: curl, zlib, mbstring, json
+          coverage: none
+
+      # The tests validate each batch against the schema of the pinned
+      # rustybar-protocol tag, and send batches to its reference server.
+      - name: Get the pinned rustybar-protocol tag
+        run: scripts/fetch-protocol.sh
+
+      - name: Install the dependencies
+        env:
+          STABILITY: ${{ matrix.stability }}
+        run: composer update "--$STABILITY" --prefer-dist --no-interaction --no-progress
+
+      - name: Run the tests
+        run: vendor/bin/phpunit
+
+  quality:
+    name: Lint, static analysis and version
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up PHP
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.4'
+          coverage: none
+
+      - name: Install the dependencies
+        run: composer update --prefer-dist --no-interaction --no-progress
+
+      - name: Check the format with Pint
+        run: vendor/bin/pint --test
+
+      - name: Run PHPStan at level max
+        run: vendor/bin/phpstan analyse --memory-limit=1G --no-progress
+
+      - name: Make sure that the version and the CHANGELOG match
+        run: php scripts/check-version.php

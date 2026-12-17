@@ -1,0 +1,64 @@
+# A tag vX.Y.Z on main runs the checks. This workflow publishes nothing.
+# Packagist reads the tag through its GitHub webhook. docs/RELEASING.md
+# describes the steps.
+
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: The version matches the tag
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The tag name comes from a push. Validate it before any other use.
+      - name: Read and validate the tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          pattern='^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
+          if [[ ! "$TAG" =~ $pattern ]]; then
+            echo "::error::The tag is not vX.Y.Z or vX.Y.Z-suffix."
+            exit 1
+          fi
+          echo "VERSION=${TAG#v}" >> "$GITHUB_ENV"
+
+      - name: Make sure that the tag is on main
+        env:
+          SHA: ${{ github.sha }}
+        run: |
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor "$SHA" origin/main
+
+      - name: Set up PHP
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.4'
+          coverage: none
+
+      - name: Make sure that the code and the CHANGELOG have the version of the tag
+        run: php scripts/check-version.php "$VERSION"
+
+  ci:
+    name: CI
+    needs: version
+    uses: ./.github/workflows/ci.yml
+
+  contract:
+    name: Contract
+    needs: version
+    uses: ./.github/workflows/contract.yml
