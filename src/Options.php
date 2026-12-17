@@ -226,9 +226,9 @@ final class Options implements \JsonSerializable
 
     /**
      * Returns why the SDK must not send to the URL, or null when the URL is
-     * safe. The URL must start with https://. The SDK accepts http:// only
-     * for localhost, 127.0.0.1, ::1 and *.test. The URL must have no user
-     * info (audit P7).
+     * safe. The URL must start with https://, or with http:// for an
+     * internal host (see isInternalHost()). The URL must have no user info
+     * (audit P7).
      */
     public static function urlProblem(string $url): ?string
     {
@@ -243,13 +243,102 @@ final class Options implements \JsonSerializable
         if ($scheme === 'https') {
             return null;
         }
-        $host = strtolower(trim($parts['host'], '[]'));
-        $local = in_array($host, ['localhost', '127.0.0.1', '::1'], true) || str_ends_with($host, '.test');
-        if ($scheme === 'http' && $local) {
+        if ($scheme === 'http' && self::isInternalHost($parts['host'])) {
             return null;
         }
 
-        return 'The URL must start with https://. The SDK accepts http:// only for localhost, 127.0.0.1, ::1 and *.test.';
+        return 'The URL must start with https://. The SDK accepts http:// only for an internal host: localhost, a name with no dot, *.test, *.internal, *.local, *.localhost, or a loopback or private IP address.';
+    }
+
+    /**
+     * Tells if the host is internal, so that http:// is safe for it. The
+     * check reads the URL text only. It does no DNS lookup.
+     *
+     * - Names: localhost, a name with no dot (a Docker Compose service),
+     *   and a name that ends in .localhost, .test, .internal or .local.
+     * - IPv4: 127.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12 and 192.168.0.0/16.
+     * - IPv6: ::1, fc00::/7, and an IPv4-mapped address of the IPv4 list.
+     *
+     * A link-local address (169.254.0.0/16, fe80::/10) is not internal,
+     * because cloud metadata services use it.
+     */
+    private static function isInternalHost(string $host): bool
+    {
+        $host = strtolower($host);
+        if (str_starts_with($host, '[') && str_ends_with($host, ']')) {
+            return self::isInternalIpv6(substr($host, 1, -1));
+        }
+        $absolute = str_ends_with($host, '.');
+        if ($absolute) {
+            $host = substr($host, 0, -1);
+        }
+        $labels = explode('.', $host);
+        $last = $labels[count($labels) - 1];
+        // curl reads 0x7f000001, 2130706433, 127.1 and 0177.0.0.1 as IPv4
+        // addresses. Thus a host with a number as its last label is an IPv4
+        // address in the dotted-decimal form, or it is refused.
+        if (preg_match('/^(0x[0-9a-f]*|[0-9]+)$/', $last) === 1) {
+            if ($absolute || filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) === false) {
+                return false;
+            }
+            $bytes = inet_pton($host);
+
+            return $bytes !== false && self::isInternalIpv4($bytes);
+        }
+        if (preg_match('/^[a-z0-9_-]+(\.[a-z0-9_-]+)*$/', $host) !== 1) {
+            return false;
+        }
+        if (count($labels) === 1) {
+            // A trailing dot makes a name absolute. "ai." is a public
+            // top-level domain, so a single label with a dot is refused.
+            return $host === 'localhost' || ! $absolute;
+        }
+
+        return in_array($last, ['localhost', 'test', 'internal', 'local'], true);
+    }
+
+    /**
+     * Tells if the 4 bytes of an IPv4 address are in 127.0.0.0/8,
+     * 10.0.0.0/8, 172.16.0.0/12 or 192.168.0.0/16.
+     */
+    private static function isInternalIpv4(string $bytes): bool
+    {
+        if (strlen($bytes) !== 4) {
+            return false;
+        }
+        $first = ord($bytes[0]);
+        $second = ord($bytes[1]);
+
+        return $first === 127
+            || $first === 10
+            || ($first === 172 && ($second & 0xF0) === 16)
+            || ($first === 192 && $second === 168);
+    }
+
+    /**
+     * Tells if an IPv6 address with no brackets is ::1, in fc00::/7, or an
+     * IPv4-mapped address (::ffff:a.b.c.d) of an internal IPv4 address.
+     */
+    private static function isInternalIpv6(string $address): bool
+    {
+        if (filter_var($address, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) === false) {
+            return false;
+        }
+        $bytes = inet_pton($address);
+        if ($bytes === false || strlen($bytes) !== 16) {
+            return false;
+        }
+        if ($bytes === inet_pton('::1')) {
+            return true;
+        }
+        if ((ord($bytes[0]) & 0xFE) === 0xFC) {
+            return true;
+        }
+        if (str_starts_with($bytes, str_repeat("\0", 10) . "\xFF\xFF")) {
+            return self::isInternalIpv4(substr($bytes, 12));
+        }
+
+        return false;
     }
 
     /**

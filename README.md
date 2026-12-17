@@ -89,7 +89,7 @@ Each method does nothing before `init()`. Each method catches its own errors. Th
 
 | Option | Default | Effect |
 |---|---|---|
-| `url` | `RUSTYBAR_URL` | The base URL of the rustybar server. It must start with `https://`. The SDK accepts `http://` only for `localhost`, `127.0.0.1`, `::1` and `*.test`. A URL with a user name or a password is not valid. If the URL is not valid, the SDK logs one error and sends nothing. |
+| `url` | `RUSTYBAR_URL` | The base URL of the rustybar server. It must start with `https://`. The SDK accepts `http://` only for an internal host (see [HTTPS and internal hosts](#https-and-internal-hosts)). A URL with a user name or a password is not valid. If the URL is not valid, the SDK logs one error and sends nothing. |
 | `key` | `RUSTYBAR_KEY` | The server key of the project (`rbs_...`). `var_dump()`, `print_r()`, `dd()` and `json_encode()` of the options show `[Filtered]` in place of the key. `var_export()` shows the key, so do not use it on the options. |
 | `enabled` | `true` | `false` turns off all sends. Use it in tests. |
 | `environment` | `RUSTYBAR_ENVIRONMENT`, else `production` | The environment of the events. |
@@ -126,6 +126,29 @@ Each method does nothing before `init()`. Each method catches its own errors. Th
 | `logger` | `error_log()` | `fn (string $message): void`. The SDK logs its own problems here, one time for each message. |
 | `transport` | the HTTP transport | A `TransportInterface`. `MemoryTransport` keeps the events for the tests of an app. |
 | `state_store` | in the process | A `StateStoreInterface` for the turn-off state and the rate limits. The key names in the store have a hash of the URL and the key, so two apps on one store do not share the state. |
+
+## HTTPS and internal hosts
+
+The SDK sends the server key in each request. On plain HTTP, each network hop between the app and the server can read the key. Thus the SDK needs `https://` for a public host.
+
+An app in Docker often reaches rustybar by an internal name, for example the Compose service `rustybar`, with no TLS. The SDK accepts `http://` for these internal hosts:
+
+| Host | Example |
+|---|---|
+| `localhost` | `http://localhost:8000` |
+| A name with no dot, for example a Docker Compose service name | `http://rustybar:8000` |
+| A name that ends in `.localhost`, `.test`, `.internal` or `.local` | `http://rustybar.internal`, `http://host.docker.internal` |
+| A loopback or private IPv4 address: `127.0.0.0/8`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` | `http://172.18.0.5:8000` |
+| The IPv6 loopback `::1`, or a unique local IPv6 address (`fc00::/7`) | `http://[fd00::5]:8000` |
+
+The SDK refuses `http://` for all other hosts:
+
+- Public names and public IP addresses.
+- Link-local addresses (`169.254.0.0/16` and `fe80::/10`). Cloud metadata services use these addresses.
+- An IPv4 address in a form other than four decimal numbers, for example `0x7f000001`, `2130706433` or `127.1`.
+- A name with no dot plus a trailing dot, for example `rustybar.`. The trailing dot makes it a public top-level domain.
+
+The SDK reads the host from the URL text only. It does no DNS lookup. If a name with no dot resolves to a public address in your network, use `https://`.
 
 ## Privacy defaults
 
@@ -183,7 +206,7 @@ The SDK logs one line for each problem, with the prefix `[rustybar]`.
 | `server_key_in_browser` | The request had an `Origin` header. | A PHP app does not send `Origin`. Look for a proxy that adds it. |
 | `unknown_version`, or a plain `404` | The server is older than v0.4.0, or the URL is wrong. | Upgrade rustybar, or correct `RUSTYBAR_URL`. |
 | `rate_limited` | The key is over its limit. | Raise the limit of the key, or lower `sample_rate`. |
-| "The URL must start with https://" | `RUSTYBAR_URL` uses `http://` for a host that is not local. | Use `https://`. |
+| "The URL must start with https://" | `RUSTYBAR_URL` uses `http://` for a host that is not internal. | Use `https://`, or an internal host name (see [HTTPS and internal hosts](#https-and-internal-hosts)). |
 | "The URL has user info" | `RUSTYBAR_URL` has a user name or a password. | Remove them from the URL. |
 
 ## Development
