@@ -92,6 +92,8 @@ final class KeySafetyTest extends TestCase
         yield 'ipv4 loopback' => ['http://127.0.0.1:8000'];
         yield 'ipv6 loopback' => ['http://[::1]:8000'];
         yield 'test domain' => ['http://rustybar.test'];
+        yield 'compose service name' => ['http://rustybar:8000'];
+        yield 'private ipv4' => ['http://172.18.0.5:8000'];
     }
 
     #[DataProvider('acceptedUrls')]
@@ -114,6 +116,8 @@ final class KeySafetyTest extends TestCase
         yield 'other scheme' => ['ftp://errors.example.com'];
         yield 'no scheme' => ['errors.example.com'];
         yield 'test as a prefix' => ['http://test.example.com'];
+        yield 'link-local metadata address' => ['http://169.254.169.254'];
+        yield 'link-local ipv6' => ['http://[fe80::1]'];
     }
 
     #[DataProvider('refusedUrls')]

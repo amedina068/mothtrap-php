@@ -4,6 +4,10 @@ All notable changes to `rustybar/rustybar-php` are in this file. The format foll
 
 ## [Unreleased]
 
+### Changed
+
+- The SDK accepts `http://` for more internal hosts: a name with no dot (a Docker Compose service name), `*.internal`, `*.local`, `*.localhost`, the private IPv4 ranges `10.0.0.0/8`, `172.16.0.0/12` and `192.168.0.0/16`, all of `127.0.0.0/8`, and `fc00::/7`. The check reads the URL text only. Link-local addresses (`169.254.0.0/16`, `fe80::/10`) and other forms of IPv4 addresses, for example `0x7f000001`, still need `https://`. The README section "HTTPS and internal hosts" gives the rules.
+
 ## [0.1.1] - 2026-12-16
 
 This release fixes the PHP findings of the SDK security audit of 2026-12-16.
