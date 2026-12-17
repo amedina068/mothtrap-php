@@ -8,7 +8,7 @@ final class Version
 {
     public const SDK_NAME = 'rustybar.php';
 
-    public const SDK_VERSION = '0.1.1';
+    public const SDK_VERSION = '0.1.2';
 
     public const PROTOCOL = '1.0';
 }
