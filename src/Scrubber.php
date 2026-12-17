@@ -5,23 +5,77 @@ declare(strict_types=1);
 namespace Rustybar;
 
 /**
- * Removes secrets before the event leaves the app. The rules are the default
- * PII rules of the rustybar server (docs/event-model.md, "PII rules"), so
- * the SDK and the server agree:
+ * Removes secrets before the event leaves the app. The key rules are the
+ * default PII rules of the rustybar server (docs/event-model.md, "PII
+ * rules"), so the SDK and the server agree:
  *
  * - The value of a sensitive key becomes [Filtered]. The key stays.
  * - A card number that passes the Luhn check becomes [Filtered].
  * - A sensitive query parameter in a URL becomes key=[Filtered].
+ *
+ * The SDK adds more rules that the server does not have yet (audit P1, P3
+ * and P4). README.md, "Privacy defaults", lists them:
+ *
+ * - More key words: SDK_WORDS, PART_WORDS and KEY_WORDS.
+ * - Value patterns for free text (VALUE_PATTERNS and the key=value rule).
+ * - Token-like parts of a URL path.
  */
 final class Scrubber
 {
     public const FILTERED = '[Filtered]';
 
+    /** The words of the server. A key that contains one of them is sensitive. */
     public const DEFAULT_WORDS = [
         'password', 'passwd', 'pwd', 'secret', 'token', 'api_key', 'apikey', 'access_key',
         'auth', 'credentials', 'cookie', 'session', 'csrf', 'xsrf', 'private_key',
         'client_secret', 'credit_card', 'card_number', 'cvv', 'ssn',
     ];
+
+    /** The words of the SDK only. A key that contains one of them is sensitive. */
+    public const SDK_WORDS = ['signature', 'jwt', 'bearer', 'sessid', 'dsn'];
+
+    /**
+     * Short words. They match only a whole part of the key. The parts are
+     * split at "_", ".", "[" and "]". So "otp_code" matches and "footprint"
+     * does not.
+     */
+    public const PART_WORDS = ['sig', 'otp', 'pin', 'sid'];
+
+    /**
+     * Very common words. They match only the whole key or its last part
+     * after "." or "[". So "user[code]" matches and "status_code" does not.
+     */
+    public const KEY_WORDS = ['code', 'key'];
+
+    /**
+     * The value patterns for free text, in their order. Each match becomes
+     * the replacement.
+     */
+    public const VALUE_PATTERNS = [
+        // The password in the user info of a URL: scheme://user:password@host.
+        '~\b([a-z][a-z0-9+.\-]*://[^\s/:@]*):[^\s/@]+@~i' => '$1:' . self::FILTERED . '@',
+        // A rustybar key.
+        '~\brb[sp]_[0-9a-f]{32}\b~' => self::FILTERED,
+        // A JSON Web Token: two base64url parts that start with {" and a signature.
+        '~\beyJ[A-Za-z0-9_\-]+\.eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]*~' => self::FILTERED,
+        // A bearer token of 8 or more characters with a digit or a symbol.
+        '~\b(bearer)\s+(?=[A-Za-z0-9._\~+/=|\-]*[0-9._\~+/=|\-])[A-Za-z0-9._\~+/=|\-]{8,}~i' => '$1 ' . self::FILTERED,
+        // A bcrypt hash.
+        '~\$2[abxy]?\$\d{2}\$[./A-Za-z0-9]{22,}~' => self::FILTERED,
+        // An Argon2 hash.
+        '~\$argon2(?:id|i|d)\$[A-Za-z0-9=,$./+]+~' => self::FILTERED,
+    ];
+
+    /** An email address. It runs after the key=value rule. */
+    public const EMAIL_PATTERN = '~[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}~';
+
+    /**
+     * key=value with no space, key = 'value' with a quoted value, and
+     * "key": value with a quoted key. The value of a sensitive key becomes
+     * [Filtered].
+     */
+    private const KEY_VALUE_PATTERN = '~(?<![A-Za-z0-9_.\-\[\]])(["\']?)([A-Za-z_][A-Za-z0-9_.\-\[\]]*)\1'
+        . '(?:(\s*[=:]\s*)("(?:[^"\\\\]|\\\\.)*"|\'(?:[^\'\\\\]|\\\\.)*\')|(=)([^\s&,;\'"()<>{}\[\]]+))~';
 
     /** @var list<string> */
     private array $words;
@@ -31,7 +85,7 @@ final class Scrubber
      */
     public function __construct(array $extraWords = [])
     {
-        $words = self::DEFAULT_WORDS;
+        $words = [...self::DEFAULT_WORDS, ...self::SDK_WORDS];
         foreach ($extraWords as $word) {
             $words[] = self::normalizeKey($word);
         }
@@ -51,8 +105,16 @@ final class Scrubber
                 return true;
             }
         }
+        $parts = preg_split('/[_.\[\]]+/', $normal, -1, PREG_SPLIT_NO_EMPTY);
+        if ($parts === false || $parts === []) {
+            return false;
+        }
+        if (array_intersect($parts, self::PART_WORDS) !== []) {
+            return true;
+        }
+        $last = preg_split('/[.\[\]]+/', $normal, -1, PREG_SPLIT_NO_EMPTY);
 
-        return false;
+        return is_array($last) && $last !== [] && in_array(end($last), self::KEY_WORDS, true);
     }
 
     /**
@@ -79,35 +141,292 @@ final class Scrubber
     }
 
     /**
-     * Scrubs the query string of a URL. The path stays.
+     * Scrubs a URL: the password of the user info, the token-like parts of
+     * the path and the query string. The fragment stays.
      */
     public function scrubUrl(string $url): string
     {
-        $position = strpos($url, '?');
-        if ($position === false) {
-            return $url;
-        }
         $fragment = '';
-        $hash = strpos($url, '#', $position);
+        $hash = strpos($url, '#');
         if ($hash !== false) {
             $fragment = substr($url, $hash);
             $url = substr($url, 0, $hash);
         }
+        $query = null;
+        $position = strpos($url, '?');
+        if ($position !== false) {
+            $query = substr($url, $position + 1);
+            $url = substr($url, 0, $position);
+        }
+        $url = $this->scrubPath($this->scrubValues($url));
 
-        return substr($url, 0, $position + 1) . $this->scrubQueryString(substr($url, $position + 1)) . $fragment;
+        return $url . ($query === null ? '' : '?' . $this->scrubQueryString($query)) . $fragment;
     }
 
+    /**
+     * Applies the key rules to the keys and the text rules to the values of
+     * k=v pairs joined by "&". A value that has a secret becomes [Filtered].
+     */
     public function scrubQueryString(string $query): string
     {
         $pairs = $query === '' ? [] : explode('&', $query);
         foreach ($pairs as $index => $pair) {
-            $key = urldecode(explode('=', $pair, 2)[0]);
-            if ($this->isSensitive($key)) {
-                $pairs[$index] = explode('=', $pair, 2)[0] . '=' . self::FILTERED;
+            $parts = explode('=', $pair, 2);
+            if ($this->isSensitive(urldecode($parts[0]))) {
+                $pairs[$index] = $parts[0] . '=' . self::FILTERED;
+            } elseif (isset($parts[1])) {
+                $value = urldecode($parts[1]);
+                if ($this->scrubText($value) !== $value) {
+                    $pairs[$index] = $parts[0] . '=' . self::FILTERED;
+                }
             }
         }
 
         return implode('&', $pairs);
+    }
+
+    /**
+     * A path part becomes [Filtered] when it looks like a token: 32 or more
+     * characters of [A-Za-z0-9_-] with a digit, three or fewer "-" and "_",
+     * and not a UUID. A shorter token stays. Text rules apply to each part.
+     */
+    public function scrubPath(string $url): string
+    {
+        $start = 0;
+        if (preg_match('~^[a-z][a-z0-9+.\-]*://[^/]*~i', $url, $match) === 1) {
+            $start = strlen($match[0]);
+        }
+        $parts = explode('/', substr($url, $start));
+        foreach ($parts as $index => $part) {
+            $parts[$index] = self::isTokenLike($part) ? self::FILTERED : $this->scrubText($part);
+        }
+
+        return substr($url, 0, $start) . implode('/', $parts);
+    }
+
+    private static function isTokenLike(string $part): bool
+    {
+        return strlen($part) >= 32
+            && preg_match('/^[A-Za-z0-9_\-]+$/', $part) === 1
+            && preg_match('/\d/', $part) === 1
+            && substr_count($part, '-') + substr_count($part, '_') <= 3
+            && preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i', $part) !== 1;
+    }
+
+    /**
+     * Applies the text rules to free text, for example an exception message:
+     * the value patterns, the key=value rule, the email rule and the card
+     * rule.
+     */
+    public function scrubText(string $text): string
+    {
+        if ($text === '') {
+            return $text;
+        }
+
+        return $this->scrubCardNumbers($this->scrubValues($text));
+    }
+
+    /**
+     * Applies the key rules to the keys and the text rules to the strings,
+     * at all depths.
+     */
+    public function scrubDeep(mixed $value): mixed
+    {
+        if (is_string($value)) {
+            return $this->scrubText($value);
+        }
+        if (! is_array($value)) {
+            return $value;
+        }
+        foreach ($value as $key => $item) {
+            $value[$key] = is_string($key) && $this->isSensitive($key) ? self::FILTERED : $this->scrubDeep($item);
+        }
+
+        return $value;
+    }
+
+    /**
+     * Scrubs a request body that is a string, with the rules of the server
+     * for a body string. JSON text, also cut JSON text, gets the key rules
+     * on its keys. A form body or k=v pairs get the query rules. The text
+     * rules apply after that.
+     */
+    public function scrubBody(string $body, bool $form = false): string
+    {
+        $trimmed = ltrim($body);
+        if (str_starts_with($trimmed, '{') || str_starts_with($trimmed, '[')) {
+            $decoded = json_decode($body, true);
+            if (is_array($decoded)) {
+                return (string) json_encode($this->scrubDeep($decoded), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+            }
+
+            return $this->scrubText($this->filterJsonKeys($body));
+        }
+        if ($form || self::isPairs($body)) {
+            return $this->scrubQueryString($body);
+        }
+
+        return $this->scrubText($body);
+    }
+
+    /**
+     * Applies the key rules to JSON text that does not parse. Each
+     * "key": value with a sensitive key gets "key": "[Filtered]". The value
+     * can end at the end of the text. This is filter_json_keys of the server.
+     */
+    public function filterJsonKeys(string $text): string
+    {
+        $length = strlen($text);
+        $out = '';
+        $copied = 0;
+        $index = 0;
+        while ($index < $length) {
+            if ($text[$index] !== '"') {
+                $index++;
+
+                continue;
+            }
+            $keyEnd = self::jsonStringEnd($text, $index);
+            $colon = self::skipSpace($text, $keyEnd);
+            if (($text[$colon] ?? '') !== ':') {
+                $index = $keyEnd;
+
+                continue;
+            }
+            $quoted = substr($text, $index, $keyEnd - $index);
+            $key = json_decode($quoted);
+            if (! $this->isSensitive(is_string($key) ? $key : trim($quoted, '"'))) {
+                $index = $colon + 1;
+
+                continue;
+            }
+            $valueStart = self::skipSpace($text, $colon + 1);
+            $valueEnd = self::jsonValueEnd($text, $valueStart);
+            $out .= substr($text, $copied, $valueStart - $copied) . '"' . self::FILTERED . '"';
+            $copied = $valueEnd;
+            $index = max($valueEnd, $valueStart + 1);
+        }
+
+        return $copied === 0 ? $text : $out . substr($text, $copied);
+    }
+
+    private function scrubValues(string $text): string
+    {
+        if (strpbrk($text, '@=:$') === false && stripos($text, 'eyJ') === false && stripos($text, 'rb') === false && stripos($text, 'bearer') === false) {
+            return $text;
+        }
+        foreach (self::VALUE_PATTERNS as $pattern => $replacement) {
+            $text = (string) preg_replace($pattern, $replacement, $text);
+        }
+        $text = (string) preg_replace_callback(
+            self::KEY_VALUE_PATTERN,
+            function (array $match): string {
+                $quote = $match[1];
+                // "key: value" with no quotes is often prose, for example "code: 'E1'".
+                $prose = $quote === '' && trim($match[3] ?? '') === ':';
+                if ($prose || ! $this->isSensitive($match[2])) {
+                    return $match[0];
+                }
+                if (($match[5] ?? '') === '=') {
+                    return $quote . $match[2] . $quote . '=' . self::FILTERED;
+                }
+                $separator = $match[3] ?? '';
+                $valueQuote = substr($match[4] ?? '', 0, 1);
+
+                return $quote . $match[2] . $quote . $separator . $valueQuote . self::FILTERED . $valueQuote;
+            },
+            $text,
+        );
+
+        return (string) preg_replace(self::EMAIL_PATTERN, self::FILTERED, $text);
+    }
+
+    /**
+     * True when the text is k=v pairs joined by "&": each part has "=", and
+     * each key is not empty and has no white space.
+     */
+    private static function isPairs(string $text): bool
+    {
+        if ($text === '') {
+            return false;
+        }
+        foreach (explode('&', $text) as $pair) {
+            $parts = explode('=', $pair, 2);
+            if (count($parts) !== 2 || $parts[0] === '' || preg_match('/\s/', $parts[0]) === 1) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static function jsonStringEnd(string $text, int $start): int
+    {
+        $length = strlen($text);
+        $index = $start + 1;
+        while ($index < $length) {
+            if ($text[$index] === '\\') {
+                $index += 2;
+            } elseif ($text[$index] === '"') {
+                return $index + 1;
+            } else {
+                $index++;
+            }
+        }
+
+        return $length;
+    }
+
+    private static function jsonValueEnd(string $text, int $start): int
+    {
+        $length = strlen($text);
+        if ($start >= $length) {
+            return $start;
+        }
+        $first = $text[$start];
+        if ($first === '"') {
+            return self::jsonStringEnd($text, $start);
+        }
+        if ($first === '{' || $first === '[') {
+            $depth = 0;
+            $index = $start;
+            while ($index < $length) {
+                $byte = $text[$index];
+                if ($byte === '"') {
+                    $index = self::jsonStringEnd($text, $index);
+
+                    continue;
+                }
+                if ($byte === '{' || $byte === '[') {
+                    $depth++;
+                } elseif ($byte === '}' || $byte === ']') {
+                    $depth = max(0, $depth - 1);
+                    if ($depth === 0) {
+                        return $index + 1;
+                    }
+                }
+                $index++;
+            }
+
+            return $length;
+        }
+        $index = $start;
+        while ($index < $length && ! in_array($text[$index], [',', '}', ']', ' ', "\t", "\n", "\r"], true)) {
+            $index++;
+        }
+
+        return $index;
+    }
+
+    private static function skipSpace(string $text, int $start): int
+    {
+        $length = strlen($text);
+        while ($start < $length && in_array($text[$start], [' ', "\t", "\n", "\r"], true)) {
+            $start++;
+        }
+
+        return $start;
     }
 
     public function scrubCardNumbers(string $text): string

@@ -77,9 +77,16 @@ final class RequestCollector
     public function filterHeaders(array $headers): array
     {
         $allowed = $this->options->allowedHeaders();
+        // X-Forwarded-For holds the IP address of the client. It needs
+        // send_user_ip, or the name in request_headers (audit P3).
+        $forwarded = $this->options->sendUserIp
+            || in_array('x-forwarded-for', array_map('strtolower', $this->options->requestHeaders), true);
         $out = [];
         foreach ($headers as $name => $value) {
             $lower = strtolower($name);
+            if ($lower === 'x-forwarded-for' && ! $forwarded) {
+                continue;
+            }
             if (in_array($lower, $allowed, true)) {
                 $out[self::headerCase($lower)] = Serializer::cut($value, 1024);
             }
@@ -89,31 +96,49 @@ final class RequestCollector
     }
 
     /**
+     * Reads the query parameters. A nested parameter keeps its key name in
+     * the PHP form, for example user[password], so the scrubber can see the
+     * key (audit P2). A list of values stays a list. The protocol allows
+     * only a string or a list of strings for each key.
+     *
      * @param  array<array-key, mixed>  $query
      * @return array<string, string|list<string>>
      */
     public function queryData(array $query): array
     {
         $out = [];
-        $count = 0;
-        foreach ($query as $key => $value) {
-            if (++$count > Serializer::MAX_KEYS) {
-                break;
-            }
-            if (is_array($value)) {
-                $list = [];
-                foreach ($value as $item) {
-                    if (is_scalar($item)) {
-                        $list[] = Serializer::cut((string) $item, 1024);
-                    }
-                }
-                $out[(string) $key] = $list;
-            } elseif (is_scalar($value)) {
-                $out[(string) $key] = Serializer::cut((string) $value, 1024);
-            }
-        }
+        $this->flattenQuery($query, '', 1, $out);
 
         return $out;
+    }
+
+    /**
+     * @param  array<array-key, mixed>  $query
+     * @param  array<string, string|list<string>>  $out
+     */
+    private function flattenQuery(array $query, string $prefix, int $depth, array &$out): void
+    {
+        foreach ($query as $key => $value) {
+            if (count($out) >= Serializer::MAX_KEYS) {
+                return;
+            }
+            $name = $prefix === '' ? (string) $key : $prefix . '[' . $key . ']';
+            if (is_scalar($value)) {
+                $out[$name] = Serializer::cut((string) $value, 1024);
+
+                continue;
+            }
+            if (! is_array($value)) {
+                continue;
+            }
+            if (array_is_list($value) && array_filter($value, 'is_scalar') === $value) {
+                $out[$name] = array_map(static fn(mixed $item): string => Serializer::cut((string) $item, 1024), array_slice($value, 0, Serializer::MAX_KEYS));
+            } elseif ($depth < 3) {
+                $this->flattenQuery($value, $name, $depth + 1, $out);
+            } else {
+                $out[$name] = Serializer::TRUNCATED;
+            }
+        }
     }
 
     /**

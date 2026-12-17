@@ -6,6 +6,7 @@ namespace Rustybar\Event;
 
 use Rustybar\Level;
 use Rustybar\Options;
+use Rustybar\Scrubber;
 use Rustybar\Serializer;
 use Rustybar\Time;
 use Throwable;
@@ -19,9 +20,12 @@ final class EventFactory
 
     private readonly StacktraceBuilder $stacktrace;
 
+    private readonly ?Scrubber $scrubber;
+
     public function __construct(private readonly Options $options)
     {
         $this->stacktrace = new StacktraceBuilder($options);
+        $this->scrubber = $options->scrub ? new Scrubber($options->scrubFields) : null;
     }
 
     public function stacktrace(): StacktraceBuilder
@@ -71,6 +75,15 @@ final class EventFactory
      */
     public function fromMessage(string $template, Level $level = Level::Info, array $params = []): array
     {
+        // A placeholder with a sensitive name gets [Filtered], not its value
+        // (audit P4).
+        if ($this->scrubber !== null) {
+            foreach ($params as $name => $value) {
+                if (is_string($name) && $this->scrubber->isSensitive($name)) {
+                    $params[$name] = Scrubber::FILTERED;
+                }
+            }
+        }
         $message = ['formatted' => Serializer::cut(self::interpolate($template, $params), 8192)];
         $used = self::placeholderValues($template, $params);
         if ($used !== null) {

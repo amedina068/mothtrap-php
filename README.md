@@ -110,8 +110,8 @@ Each method does nothing before `init()`. Each method catches its own errors. Th
 | `include_frame_vars` | `false` | Sends the arguments of each call. |
 | `attach_stacktrace` | `false` | Adds the call stack to a message event. |
 | `request_body` | `never` | `never`, `small` (10 KiB or less) or `always` (64 KiB or less). A file upload is never sent. |
-| `request_headers` | `[]` | More header names to send. The default allow list is `Accept`, `Accept-Language`, `Content-Type`, `Content-Length`, `Host`, `Origin`, `Referer`, `User-Agent`, `X-Request-Id` and `X-Forwarded-For`. |
-| `scrub` | `true` | Removes secrets before the send. The rules are the same as the default PII rules of the server. |
+| `request_headers` | `[]` | More header names to send. The default allow list is `Accept`, `Accept-Language`, `Content-Type`, `Content-Length`, `Host`, `Origin`, `Referer`, `User-Agent`, `X-Request-Id` and `X-Forwarded-For`. The SDK sends `X-Forwarded-For` only when `send_user_ip` is `true` or when this option has the name. |
+| `scrub` | `true` | Removes secrets before the send. The rules are the default PII rules of the server, plus the rules of "Privacy defaults". |
 | `scrub_fields` | `[]` | More key words to remove. |
 | `timeout` | `2.0` | The total timeout of one request, in seconds. |
 | `connect_timeout` | `1.0` | The connect timeout, in seconds. |
@@ -135,6 +135,16 @@ The SDK sends little personal data by default:
 - `request.headers` has only the allow list. `Authorization`, `Cookie`, `Set-Cookie` and `Proxy-Authorization` are never sent unless you add them by name.
 - No request body, no cookies, no environment variables and no frame arguments.
 - The scrubber puts `[Filtered]` in place of the value of each sensitive key (`password`, `token`, `secret`, `session`, `cookie` and more) and of each card number.
+
+The scrubber has these rules in addition to the default PII rules of the server:
+
+- More key words. A key that contains `signature`, `jwt`, `bearer`, `sessid` or `dsn` is sensitive. `sig`, `otp`, `pin` and `sid` must be a whole part of the key, for example `otp_code`. `code` and `key` must be the whole key or its last part, for example `user[code]`. So `status_code` and `cache_key` stay.
+- Value patterns for free text. These values become `[Filtered]`: an email address, a `Bearer` token, a JSON Web Token, a rustybar key, a bcrypt or Argon2 hash, the password in `scheme://user:password@host`, and the value of `key=value` or `"key": "value"` with a sensitive key.
+- The free text is the exception messages, `message.formatted`, `message.params`, the breadcrumb messages, the tag values, the transaction, a request body that is a string, the query values and the source lines of the frames.
+- A placeholder with a sensitive name, for example `{password}`, gets `[Filtered]` in place of its value.
+- A nested query parameter keeps its key name in the PHP form, for example `user[password]`.
+- The `Referer` and `Origin` headers, the request URL and the URL of a breadcrumb get the URL rules. A part of the URL path becomes `[Filtered]` when it looks like a token: 32 or more letters, digits, `-` and `_`, with a digit, and not a UUID. A shorter token in the path stays. If your routes have short tokens in the path, remove them in `before_send`.
+- A JSON request body that does not parse gets the key rules on its keys, as on the server.
 
 ## What the SDK sends
 
