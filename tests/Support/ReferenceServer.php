@@ -116,12 +116,16 @@ final class ReferenceServer
         return self::get('events');
     }
 
+    /** The control API of the reference server needs this header. */
+    private const CONTROL_HEADER = 'rustybar-control: 1';
+
     /**
      * @return array<mixed>
      */
     private static function get(string $path): array
     {
-        $body = file_get_contents(self::url() . '/__control/' . $path);
+        $context = stream_context_create(['http' => ['method' => 'GET', 'header' => self::CONTROL_HEADER]]);
+        $body = file_get_contents(self::url() . '/__control/' . $path, false, $context);
         $data = json_decode((string) $body, true);
 
         return is_array($data) ? $data : [];
@@ -132,7 +136,7 @@ final class ReferenceServer
      */
     private static function control(string $path, array $body): void
     {
-        $context = stream_context_create(['http' => ['method' => 'POST', 'header' => 'Content-Type: application/json', 'content' => json_encode($body === [] ? new \stdClass() : $body)]]);
+        $context = stream_context_create(['http' => ['method' => 'POST', 'header' => "Content-Type: application/json\r\n" . self::CONTROL_HEADER, 'content' => json_encode($body === [] ? new \stdClass() : $body)]]);
         file_get_contents(self::url() . '/__control/' . $path, false, $context);
     }
 }
