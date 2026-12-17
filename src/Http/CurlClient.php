@@ -21,11 +21,20 @@ final class CurlClient implements HttpClientInterface
         }
         $lines[] = 'Expect:';
         $received = [];
+        $result = '';
         curl_setopt_array($handle, [
             CURLOPT_POST => true,
             CURLOPT_POSTFIELDS => $body,
             CURLOPT_HTTPHEADER => $lines,
-            CURLOPT_RETURNTRANSFER => true,
+            // Keep the first 64 KiB of the body and drop the rest (audit P12).
+            CURLOPT_WRITEFUNCTION => static function ($curl, string $data) use (&$result): int {
+                $room = HttpResponse::MAX_BODY_BYTES - strlen($result);
+                if ($room > 0) {
+                    $result .= substr($data, 0, $room);
+                }
+
+                return strlen($data);
+            },
             CURLOPT_NOSIGNAL => true,
             CURLOPT_TIMEOUT_MS => max(1, (int) round($timeout * 1000)),
             CURLOPT_CONNECTTIMEOUT_MS => max(1, (int) round($connectTimeout * 1000)),
@@ -42,14 +51,13 @@ final class CurlClient implements HttpClientInterface
                 return strlen($line);
             },
         ]);
-        $result = curl_exec($handle);
-        if ($result === false) {
+        if (curl_exec($handle) === false) {
             $error = curl_error($handle);
             throw new NetworkException($error !== '' ? $error : 'The request failed.');
         }
         $status = (int) curl_getinfo($handle, CURLINFO_RESPONSE_CODE);
 
         /** @var array<string, string> $received */
-        return new HttpResponse($status, $received, is_string($result) ? $result : '');
+        return new HttpResponse($status, $received, $result);
     }
 }

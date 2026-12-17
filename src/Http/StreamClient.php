@@ -6,8 +6,9 @@ namespace Rustybar\Http;
 
 /**
  * Sends with the PHP HTTP stream wrapper. The transport uses it when ext-curl
- * is not loaded. The stream wrapper has one timeout for the read. The total
- * time can be longer than the timeout when the server sends very slowly.
+ * is not loaded. The read of the body stops at the total timeout and at
+ * 64 KiB (audit P12). The connect and the read of the headers use the
+ * timeout of the stream wrapper.
  */
 final class StreamClient implements HttpClientInterface
 {
@@ -35,6 +36,7 @@ final class StreamClient implements HttpClientInterface
                 'protocol_version' => 1.1,
             ],
         ]);
+        $deadline = microtime(true) + $timeout;
         $previous = ini_set('default_socket_timeout', (string) max(1, (int) ceil($connectTimeout)));
         try {
             $handle = @fopen($url, 'r', false, $context);
@@ -43,15 +45,29 @@ final class StreamClient implements HttpClientInterface
                 throw new NetworkException($error['message'] ?? 'The request failed.');
             }
             $meta = stream_get_meta_data($handle);
-            $result = stream_get_contents($handle);
-            $timedOut = stream_get_meta_data($handle)['timed_out'];
+            $result = '';
+            $timedOut = false;
+            while (! feof($handle) && strlen($result) < HttpResponse::MAX_BODY_BYTES) {
+                $left = $deadline - microtime(true);
+                if ($left <= 0) {
+                    $timedOut = true;
+                    break;
+                }
+                stream_set_timeout($handle, (int) $left, (int) (($left - floor($left)) * 1_000_000));
+                $chunk = fread($handle, min(8192, HttpResponse::MAX_BODY_BYTES - strlen($result)));
+                if ($chunk === false || stream_get_meta_data($handle)['timed_out']) {
+                    $timedOut = true;
+                    break;
+                }
+                $result .= $chunk;
+            }
             fclose($handle);
         } finally {
             if ($previous !== false) {
                 ini_set('default_socket_timeout', $previous);
             }
         }
-        if ($result === false || $timedOut) {
+        if ($timedOut) {
             throw new NetworkException('The read of the answer failed or timed out.');
         }
         $responseHeaders = is_array($meta['wrapper_data'] ?? null) ? $meta['wrapper_data'] : [];

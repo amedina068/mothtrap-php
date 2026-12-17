@@ -69,10 +69,15 @@ final class Client
 
     private ?string $lastEventId = null;
 
+    /** True while captureEvent() runs. A capture inside it is dropped (audit P10). */
+    private bool $busy = false;
+
     public function __construct(public readonly Options $options)
     {
         $this->logger = new SdkLogger($options->logger);
-        $this->state = new SendState($options->stateStore ?? new MemoryStateStore());
+        // Two apps that share one cache must not share the state (audit P11).
+        $namespace = $options->url !== null && $options->key !== null ? sha1($options->url . '|' . $options->key) : '';
+        $this->state = new SendState($options->stateStore ?? new MemoryStateStore(), $namespace);
         $this->events = new EventFactory($options);
         $this->scrubber = new Scrubber($options->scrubFields);
         $this->scope = new Scope($options->maxBreadcrumbs);
@@ -192,6 +197,19 @@ final class Client
     }
 
     /**
+     * Goes back to the base scope and clears it. A long-running server, for
+     * example Octane, calls it at the start of each request (audit P17).
+     */
+    public function reset(): void
+    {
+        if ($this->scopeStack !== []) {
+            $this->scope = $this->scopeStack[0];
+            $this->scopeStack = [];
+        }
+        $this->scope->clear();
+    }
+
+    /**
      * Captures an exception. The SDK drops a second capture of the same
      * exception object.
      *
@@ -263,6 +281,12 @@ final class Client
      */
     public function captureEvent(array $event, ?Throwable $hint = null): ?string
     {
+        // before_send, a processor or a log handler can capture again. The
+        // SDK drops that event, so the capture does not recurse.
+        if ($this->busy) {
+            return null;
+        }
+        $this->busy = true;
         try {
             if (! $this->isEnabled()) {
                 return null;
@@ -270,7 +294,9 @@ final class Client
             if ($this->options->sampleRate < 1.0 && (mt_rand() / mt_getrandmax()) >= $this->options->sampleRate) {
                 return null;
             }
-            $event = $this->prepare($event, $hint);
+            $event = self::isShutdown($event)
+                ? Serializer::safely(fn(): ?array => $this->prepare($event, $hint))
+                : $this->prepare($event, $hint);
             if ($event === null) {
                 return null;
             }
@@ -283,7 +309,26 @@ final class Client
             $this->logger->error('captureEvent failed: ' . $error->getMessage());
 
             return null;
+        } finally {
+            $this->busy = false;
         }
+    }
+
+    /**
+     * True for a fatal error at shutdown (mechanism php.shutdown). Then the
+     * serializer runs no code of the app (audit P8).
+     *
+     * @param  array<mixed>  $event
+     */
+    private static function isShutdown(array $event): bool
+    {
+        foreach (is_array($event['exceptions'] ?? null) ? $event['exceptions'] : [] as $exception) {
+            if (is_array($exception) && is_array($exception['mechanism'] ?? null) && ($exception['mechanism']['type'] ?? null) === 'php.shutdown') {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -302,7 +347,13 @@ final class Client
             if (! $this->options->enabled || $this->options->maxBreadcrumbs === 0) {
                 return;
             }
-            $crumb = Breadcrumb::make($message, $category, $type, $level, $data);
+            // The scope keeps a copy, not the live objects (audit P9).
+            $copy = [];
+            $serialized = $data === [] ? [] : Serializer::value($data, 3);
+            foreach (is_array($serialized) ? $serialized : ['value' => $serialized] as $key => $value) {
+                $copy[(string) $key] = $value;
+            }
+            $crumb = Breadcrumb::make($message, $category, $type, $level, $copy);
             if ($this->options->beforeBreadcrumb !== null) {
                 $crumb = ($this->options->beforeBreadcrumb)($crumb);
                 if ($crumb === null) {
