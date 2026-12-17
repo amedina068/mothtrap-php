@@ -18,7 +18,7 @@ use Rustybar\Transport\TransportInterface;
  * @phpstan-type BeforeSend Closure(array<mixed>, ?\Throwable): (array<mixed>|null)
  * @phpstan-type BeforeBreadcrumb Closure(array<string, mixed>): (array<string, mixed>|null)
  */
-final class Options
+final class Options implements \JsonSerializable
 {
     public const DEFAULT_HEADERS = [
         'Accept', 'Accept-Language', 'Content-Type', 'Content-Length', 'Host', 'Origin',
@@ -123,7 +123,7 @@ final class Options
     /**
      * @param  array<string, mixed>  $options
      */
-    public function __construct(array $options = [])
+    public function __construct(#[\SensitiveParameter] array $options = [])
     {
         $known = [
             'url', 'key', 'enabled', 'environment', 'release', 'dist', 'server_name', 'sample_rate',
@@ -196,6 +196,60 @@ final class Options
         $logger = self::closure($options, 'logger');
         $this->logger = $logger;
         $this->sdk = self::sdk($options['sdk'] ?? []);
+    }
+
+    /**
+     * The options for var_dump(), print_r() and dd(). The key is hidden
+     * (audit P6).
+     *
+     * @return array<string, mixed>
+     */
+    public function __debugInfo(): array
+    {
+        $values = [];
+        foreach (get_object_vars($this) as $name => $value) {
+            $values[(string) $name] = $name === 'key' && $value !== null ? Scrubber::FILTERED : $value;
+        }
+
+        return $values;
+    }
+
+    /**
+     * The options for json_encode(). The key is hidden (audit P6).
+     *
+     * @return array<string, mixed>
+     */
+    public function jsonSerialize(): array
+    {
+        return $this->__debugInfo();
+    }
+
+    /**
+     * Returns why the SDK must not send to the URL, or null when the URL is
+     * safe. The URL must start with https://. The SDK accepts http:// only
+     * for localhost, 127.0.0.1, ::1 and *.test. The URL must have no user
+     * info (audit P7).
+     */
+    public static function urlProblem(string $url): ?string
+    {
+        $parts = parse_url($url);
+        if (! is_array($parts) || ! isset($parts['scheme'], $parts['host'])) {
+            return 'The URL is not valid. Set RUSTYBAR_URL to the base URL of the server, for example https://errors.example.com.';
+        }
+        if (isset($parts['user']) || isset($parts['pass'])) {
+            return 'The URL has user info. Remove the user name and the password from RUSTYBAR_URL.';
+        }
+        $scheme = strtolower($parts['scheme']);
+        if ($scheme === 'https') {
+            return null;
+        }
+        $host = strtolower(trim($parts['host'], '[]'));
+        $local = in_array($host, ['localhost', '127.0.0.1', '::1'], true) || str_ends_with($host, '.test');
+        if ($scheme === 'http' && $local) {
+            return null;
+        }
+
+        return 'The URL must start with https://. The SDK accepts http:// only for localhost, 127.0.0.1, ::1 and *.test.';
     }
 
     /**

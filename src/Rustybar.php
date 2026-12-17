@@ -25,7 +25,7 @@ final class Rustybar
      *
      * @param  array<string, mixed>  $options
      */
-    public static function init(array $options = []): Client
+    public static function init(#[\SensitiveParameter] array $options = []): Client
     {
         try {
             $client = new Client(new Options($options));

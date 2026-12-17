@@ -160,6 +160,10 @@ final class Serializer
         if ($value instanceof UnitEnum) {
             return $value->name;
         }
+        // The client and the options hold the server key (audit P6).
+        if ($value instanceof Client || $value instanceof Options || $value instanceof Transport\TransportInterface) {
+            return '[' . self::className($value) . ']';
+        }
         if ($value instanceof Throwable) {
             return sprintf('%s: %s', self::className($value), self::cut($value->getMessage(), $this->maxString));
         }
