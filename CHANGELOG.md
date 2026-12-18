@@ -4,6 +4,10 @@ All notable changes to `mothtrap/mothtrap-php` (formerly `rustybar/rustybar-php`
 
 ## [Unreleased]
 
+### Changed
+
+- Tests: the contract suite uses the `mothtrap-protocol` tag `protocol-v1.1.1` (`.protocol-ref`). Before, it used `protocol-v1.1.0`. The tag fixes a browser scenario. The SDK code does not change.
+
 ## [0.2.0] - 2026-12-17
 
 rustybar is now Mothtrap. This release renames the package. The options and the behavior stay the same. The README section "Upgrade from rustybar-php 0.1" gives the steps.
