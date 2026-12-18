@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Rustybar\Transport;
+namespace Mothtrap\Transport;
 
 /**
  * The turn-off state and the rate limits of PROTOCOL.md, sections 6 and 7.
@@ -28,7 +28,7 @@ final class SendState
      */
     public function __construct(private readonly StateStoreInterface $store, string $namespace = '')
     {
-        $prefix = $namespace === '' ? 'rustybar.' : 'rustybar.' . $namespace . '.';
+        $prefix = $namespace === '' ? 'mothtrap.' : 'mothtrap.' . $namespace . '.';
         $this->disabledKey = $prefix . 'disabled';
         $this->limitsKey = $prefix . 'limits';
     }
@@ -85,7 +85,7 @@ final class SendState
     }
 
     /**
-     * Reads a Rustybar-Rate-Limits header and blocks the types in it.
+     * Reads a Mothtrap-Rate-Limits header and blocks the types in it.
      */
     public function applyRateLimitHeader(?string $header): bool
     {

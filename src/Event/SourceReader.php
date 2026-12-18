@@ -2,9 +2,9 @@
 
 declare(strict_types=1);
 
-namespace Rustybar\Event;
+namespace Mothtrap\Event;
 
-use Rustybar\Serializer;
+use Mothtrap\Serializer;
 
 /**
  * Reads the source lines around a frame line from disk.

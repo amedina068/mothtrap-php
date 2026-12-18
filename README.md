@@ -1,13 +1,14 @@
-# rustybar-php
+# mothtrap-php
 
-The PHP SDK of [rustybar](https://github.com/amedina068/rustybar), a self-hosted error tracker. It sends errors and log messages to the rustybar ingest protocol v1.
+Mothtrap (formerly rustybar) is a self-hosted error tracker. This package is the PHP SDK of [Mothtrap](https://github.com/amedina068/mothtrap). It sends errors and log messages with the Mothtrap ingest protocol v1.
 
-This package has no framework code. For a Laravel app, install [`rustybar/rustybar-laravel`](https://github.com/amedina068/rustybar-laravel) instead. It uses this package.
+This package has no framework code. For a Laravel app, install [`mothtrap/mothtrap-laravel`](https://github.com/amedina068/mothtrap-laravel) instead. It uses this package.
 
 ## Support
 
-| SDK | Protocol | Oldest rustybar | PHP |
+| SDK | Protocol | Oldest mothtrap | PHP |
 |---|---|---|---|
+| 0.2.x | 1.1 | v0.4.0 | 8.2, 8.3, 8.4, 8.5 |
 | 0.1.x | 1.0 | v0.4.0 | 8.2, 8.3, 8.4, 8.5 |
 
 The package needs `ext-json`. It uses `ext-curl` when it is there, else the PHP HTTP streams. It uses `ext-zlib` for gzip.
@@ -15,17 +16,17 @@ The package needs `ext-json`. It uses `ext-curl` when it is there, else the PHP 
 ## Install
 
 ```sh
-composer require rustybar/rustybar-php
+composer require mothtrap/mothtrap-php
 ```
 
 ## Quick start
 
-1. Open the project in rustybar. Copy the server key (`rbs_...`) from the Keys page.
+1. Open the project in Mothtrap. Copy the server key (`mts_...`) from the Keys page.
 2. Set the URL and the key in the environment:
 
    ```dotenv
-   RUSTYBAR_URL=https://errors.example.com
-   RUSTYBAR_KEY=rbs_...
+   MOTHTRAP_URL=https://errors.example.com
+   MOTHTRAP_KEY=mts_...
    ```
 
 3. Start the SDK as early as possible, for example in `public/index.php`:
@@ -33,7 +34,7 @@ composer require rustybar/rustybar-php
    ```php
    require __DIR__.'/../vendor/autoload.php';
 
-   Rustybar\Rustybar::init([
+   Mothtrap\Mothtrap::init([
        'environment' => 'production',
    ]);
    ```
@@ -43,57 +44,75 @@ composer require rustybar/rustybar-php
 ## Send events
 
 ```php
-use Rustybar\Level;
-use Rustybar\Rustybar;
-use Rustybar\Scope;
+use Mothtrap\Level;
+use Mothtrap\Mothtrap;
+use Mothtrap\Scope;
 
 try {
     $payments->charge($order);
 } catch (Throwable $exception) {
-    Rustybar::captureException($exception);
+    Mothtrap::captureException($exception);
 }
 
-Rustybar::captureMessage('Order {order} failed', Level::Warning, ['order' => $order->id]);
+Mothtrap::captureMessage('Order {order} failed', Level::Warning, ['order' => $order->id]);
 
-Rustybar::addBreadcrumb('Cart loaded', 'app');
+Mothtrap::addBreadcrumb('Cart loaded', 'app');
 
-Rustybar::configureScope(function (Scope $scope): void {
+Mothtrap::configureScope(function (Scope $scope): void {
     $scope->setUser(['id' => $user->id]);
     $scope->setTag('tenant', 'acme');
     $scope->setContext('order', ['id' => 7]);
 });
 
-Rustybar::withScope(function (Scope $scope) use ($exception): void {
+Mothtrap::withScope(function (Scope $scope) use ($exception): void {
     $scope->setFingerprint(['payments', '{{ default }}']);
-    Rustybar::captureException($exception);
+    Mothtrap::captureException($exception);
 });
 ```
 
-A message with a placeholder, such as `{order}`, keeps its template. rustybar groups the events of one template in one issue.
+A message with a placeholder, such as `{order}`, keeps its template. Mothtrap groups the events of one template in one issue.
 
 | Method | Effect |
 |---|---|
-| `Rustybar::init(array $options): Client` | Makes the global client. |
-| `Rustybar::captureException(Throwable $e): ?string` | Sends an exception. Returns the event id. A second capture of the same exception object does nothing. |
-| `Rustybar::captureMessage(string $message, Level\|string $level = Level::Info, array $params = []): ?string` | Sends a message. |
-| `Rustybar::captureEvent(array $event): ?string` | Sends an event in the shape of the protocol. |
-| `Rustybar::addBreadcrumb(string $message, string $category, string $type, Level $level, array $data)` | Adds a breadcrumb. |
-| `Rustybar::configureScope(callable $callback)` | Changes the scope of the next events. |
-| `Rustybar::withScope(callable $callback)` | Changes a copy of the scope in the callback only. |
-| `Rustybar::setUser()`, `setTag()`, `setContext()`, `setExtra()` | Short forms of `configureScope`. |
-| `Rustybar::flush(): array` | Sends the buffered events now. Returns one `SendResult` for each request. |
+| `Mothtrap::init(array $options): Client` | Makes the global client. |
+| `Mothtrap::captureException(Throwable $e): ?string` | Sends an exception. Returns the event id. A second capture of the same exception object does nothing. |
+| `Mothtrap::captureMessage(string $message, Level\|string $level = Level::Info, array $params = []): ?string` | Sends a message. |
+| `Mothtrap::captureEvent(array $event): ?string` | Sends an event in the shape of the protocol. |
+| `Mothtrap::addBreadcrumb(string $message, string $category, string $type, Level $level, array $data)` | Adds a breadcrumb. |
+| `Mothtrap::configureScope(callable $callback)` | Changes the scope of the next events. |
+| `Mothtrap::withScope(callable $callback)` | Changes a copy of the scope in the callback only. |
+| `Mothtrap::setUser()`, `setTag()`, `setContext()`, `setExtra()` | Short forms of `configureScope`. |
+| `Mothtrap::flush(): array` | Sends the buffered events now. Returns one `SendResult` for each request. |
 
 Each method does nothing before `init()`. Each method catches its own errors. The SDK never throws into the app.
+
+## Upgrade from rustybar-php 0.1
+
+Version 0.2.0 renames the package. Protocol 1.1 changes only the names. The server key stays the same.
+
+1. Replace the package:
+
+   ```sh
+   composer remove rustybar/rustybar-php
+   composer require mothtrap/mothtrap-php
+   ```
+
+2. Change the namespace `Rustybar\` to `Mothtrap\`. The entry point `Rustybar\Rustybar` is now `Mothtrap\Mothtrap`.
+3. Rename the environment variables: `RUSTYBAR_URL`, `RUSTYBAR_KEY`, `RUSTYBAR_ENVIRONMENT` and `RUSTYBAR_RELEASE` become `MOTHTRAP_URL`, `MOTHTRAP_KEY`, `MOTHTRAP_ENVIRONMENT` and `MOTHTRAP_RELEASE`.
+
+Until version 1.0.0, the SDK reads an old `RUSTYBAR_*` name when the `MOTHTRAP_*` name is not set. It then logs one warning for each old name. A server key that starts with `rbs_` stays valid. A new or rotated key starts with `mts_`.
+
+The SDK sends the header `Mothtrap-Protocol: 1.1`. It reads the rate limits from `Mothtrap-Rate-Limits`, else from `Rustybar-Rate-Limits`. Thus it works with rustybar v0.4.0 and with Mothtrap v0.5.0 and later.
 
 ## Options
 
 | Option | Default | Effect |
 |---|---|---|
-| `url` | `RUSTYBAR_URL` | The base URL of the rustybar server. It must start with `https://`. The SDK accepts `http://` only for an internal host (see [HTTPS and internal hosts](#https-and-internal-hosts)). A URL with a user name or a password is not valid. If the URL is not valid, the SDK logs one error and sends nothing. |
-| `key` | `RUSTYBAR_KEY` | The server key of the project (`rbs_...`). `var_dump()`, `print_r()`, `dd()` and `json_encode()` of the options show `[Filtered]` in place of the key. `var_export()` shows the key, so do not use it on the options. |
+| `url` | `MOTHTRAP_URL` | The base URL of the Mothtrap server. It must start with `https://`. The SDK accepts `http://` only for an internal host (see [HTTPS and internal hosts](#https-and-internal-hosts)). A URL with a user name or a password is not valid. If the URL is not valid, the SDK logs one error and sends nothing. |
+| `key` | `MOTHTRAP_KEY` | The server key of the project (`mts_...`). A key from before the rename starts with `rbs_` and stays valid. `var_dump()`, `print_r()`, `dd()` and `json_encode()` of the options show `[Filtered]` in place of the key. `var_export()` shows the key, so do not use it on the options. |
 | `enabled` | `true` | `false` turns off all sends. Use it in tests. |
-| `environment` | `RUSTYBAR_ENVIRONMENT`, else `production` | The environment of the events. |
-| `release` | `RUSTYBAR_RELEASE`, else the commit of `.git/HEAD` | The release of the events. The SDK reads the git files and runs no command. |
+| `environment` | `MOTHTRAP_ENVIRONMENT`, else `production` | The environment of the events. |
+| `release` | `MOTHTRAP_RELEASE`, else the commit of `.git/HEAD` | The release of the events. The SDK reads the git files and runs no command. |
 | `dist` | `null` | The build of the release. |
 | `server_name` | the host name | The `server_name` of the events. |
 | `sample_rate` | `1.0` | The share of the events that the SDK sends, from 0 to 1. |
@@ -131,13 +150,13 @@ Each method does nothing before `init()`. Each method catches its own errors. Th
 
 The SDK sends the server key in each request. On plain HTTP, each network hop between the app and the server can read the key. Thus the SDK needs `https://` for a public host.
 
-An app in Docker often reaches rustybar by an internal name, for example the Compose service `rustybar`, with no TLS. The SDK accepts `http://` for these internal hosts:
+An app in Docker often reaches Mothtrap by an internal name, for example the Compose service `mothtrap`, with no TLS. The SDK accepts `http://` for these internal hosts:
 
 | Host | Example |
 |---|---|
 | `localhost` | `http://localhost:8000` |
-| A name with no dot, for example a Docker Compose service name | `http://rustybar:8000` |
-| A name that ends in `.localhost`, `.test`, `.internal` or `.local` | `http://rustybar.internal`, `http://host.docker.internal` |
+| A name with no dot, for example a Docker Compose service name | `http://mothtrap:8000` |
+| A name that ends in `.localhost`, `.test`, `.internal` or `.local` | `http://mothtrap.internal`, `http://host.docker.internal` |
 | A loopback or private IPv4 address: `127.0.0.0/8`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` | `http://172.18.0.5:8000` |
 | The IPv6 loopback `::1`, or a unique local IPv6 address (`fc00::/7`) | `http://[fd00::5]:8000` |
 
@@ -146,7 +165,7 @@ The SDK refuses `http://` for all other hosts:
 - Public names and public IP addresses.
 - Link-local addresses (`169.254.0.0/16` and `fe80::/10`). Cloud metadata services use these addresses.
 - An IPv4 address in a form other than four decimal numbers, for example `0x7f000001`, `2130706433` or `127.1`.
-- A name with no dot plus a trailing dot, for example `rustybar.`. The trailing dot makes it a public top-level domain.
+- A name with no dot plus a trailing dot, for example `mothtrap.`. The trailing dot makes it a public top-level domain.
 
 The SDK reads the host from the URL text only. It does no DNS lookup. If a name with no dot resolves to a public address in your network, use `https://`.
 
@@ -162,7 +181,7 @@ The SDK sends little personal data by default:
 The scrubber has these rules in addition to the default PII rules of the server:
 
 - More key words. A key that contains `signature`, `jwt`, `bearer`, `sessid` or `dsn` is sensitive. `sig`, `otp`, `pin` and `sid` must be a whole part of the key, for example `otp_code`. `code` and `key` must be the whole key or its last part, for example `user[code]`. So `status_code` and `cache_key` stay.
-- Value patterns for free text. These values become `[Filtered]`: an email address, a `Bearer` token, a JSON Web Token, a rustybar key, a bcrypt or Argon2 hash, the password in `scheme://user:password@host`, and the value of `key=value` or `"key": "value"` with a sensitive key.
+- Value patterns for free text. These values become `[Filtered]`: an email address, a `Bearer` token, a JSON Web Token, a Mothtrap key (`mts_`, `mtp_`, `rbs_` or `rbp_`), a bcrypt or Argon2 hash, the password in `scheme://user:password@host`, and the value of `key=value` or `"key": "value"` with a sensitive key.
 - The free text is the exception messages, `message.formatted`, `message.params`, the breadcrumb messages, the tag values, the transaction, a request body that is a string, the query values and the source lines of the frames.
 - A placeholder with a sensitive name, for example `{password}`, gets `[Filtered]` in place of its value.
 - A nested query parameter keeps its key name in the PHP form, for example `user[password]`.
@@ -195,32 +214,32 @@ The requests and the waits of one batch take at most 15 seconds. After that, the
 
 ## Troubleshooting
 
-The SDK logs one line for each problem, with the prefix `[rustybar]`.
+The SDK logs one line for each problem, with the prefix `[mothtrap]`.
 
 | Error code | Cause | Fix |
 |---|---|---|
-| `missing_key`, `malformed_key` | No key, or not the key form. | Set `RUSTYBAR_KEY` to the server key. It starts with `rbs_`. |
+| `missing_key`, `malformed_key` | No key, or not the key form. | Set `MOTHTRAP_KEY` to the server key. It starts with `mts_`, or with `rbs_` for a key from before the rename. |
 | `invalid_key` | The key is unknown or rotated. | Copy the current server key from the Keys page. |
 | `key_disabled` | The key is off. | Turn the key on, or use another key. |
-| `key_in_query` | A server key in the URL. | Do not put the key in `RUSTYBAR_URL`. |
+| `key_in_query` | A server key in the URL. | Do not put the key in `MOTHTRAP_URL`. |
 | `server_key_in_browser` | The request had an `Origin` header. | A PHP app does not send `Origin`. Look for a proxy that adds it. |
-| `unknown_version`, or a plain `404` | The server is older than v0.4.0, or the URL is wrong. | Upgrade rustybar, or correct `RUSTYBAR_URL`. |
+| `unknown_version`, or a plain `404` | The server is older than v0.4.0, or the URL is wrong. | Upgrade Mothtrap, or correct `MOTHTRAP_URL`. |
 | `rate_limited` | The key is over its limit. | Raise the limit of the key, or lower `sample_rate`. |
-| "The URL must start with https://" | `RUSTYBAR_URL` uses `http://` for a host that is not internal. | Use `https://`, or an internal host name (see [HTTPS and internal hosts](#https-and-internal-hosts)). |
-| "The URL has user info" | `RUSTYBAR_URL` has a user name or a password. | Remove them from the URL. |
+| "The URL must start with https://" | `MOTHTRAP_URL` uses `http://` for a host that is not internal. | Use `https://`, or an internal host name (see [HTTPS and internal hosts](#https-and-internal-hosts)). |
+| "The URL has user info" | `MOTHTRAP_URL` has a user name or a password. | Remove them from the URL. |
 
 ## Development
 
 You need PHP 8.2 or later with Composer, Node 22.12 or later, and git.
 
 ```sh
-git clone https://github.com/amedina068/rustybar-php.git
-cd rustybar-php
+git clone https://github.com/amedina068/mothtrap-php.git
+cd mothtrap-php
 composer install
 scripts/fetch-protocol.sh
 ```
 
-`scripts/fetch-protocol.sh` clones the [rustybar-protocol](https://github.com/amedina068/rustybar-protocol) tag of `.protocol-ref` into `.rustybar-protocol/`. The tests validate each batch against its JSON Schema and send batches to its reference server.
+`scripts/fetch-protocol.sh` clones the [mothtrap-protocol](https://github.com/amedina068/mothtrap-protocol) tag of `.protocol-ref` into `.mothtrap-protocol/`. The tests validate each batch against its JSON Schema and send batches to its reference server.
 
 | Check | Command |
 |---|---|
@@ -228,9 +247,9 @@ scripts/fetch-protocol.sh
 | Format | `vendor/bin/pint --test` |
 | Static analysis (level max) | `vendor/bin/phpstan analyse` |
 | Version and CHANGELOG | `php scripts/check-version.php` |
-| Contract suite | `node .rustybar-protocol/contract/runner/run.mjs --root .` |
+| Contract suite | `node .mothtrap-protocol/contract/runner/run.mjs --root .` |
 
-The contract suite runs the `php-plain` driver of `contract/drivers/` against the scenarios of the pinned protocol tag. To test against a local checkout of rustybar-protocol, set `RUSTYBAR_PROTOCOL_DIR` to its folder for the tests, and run its runner with `--root .`.
+The contract suite runs the `php-plain` driver of `contract/drivers/` against the scenarios of the pinned protocol tag. To test against a local checkout of mothtrap-protocol, set `MOTHTRAP_PROTOCOL_DIR` to its folder for the tests, and run its runner with `--root .`.
 
 [`docs/RELEASING.md`](docs/RELEASING.md) describes the release to Packagist.
 

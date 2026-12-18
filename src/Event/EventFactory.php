@@ -2,13 +2,13 @@
 
 declare(strict_types=1);
 
-namespace Rustybar\Event;
+namespace Mothtrap\Event;
 
-use Rustybar\Level;
-use Rustybar\Options;
-use Rustybar\Scrubber;
-use Rustybar\Serializer;
-use Rustybar\Time;
+use Mothtrap\Level;
+use Mothtrap\Options;
+use Mothtrap\Scrubber;
+use Mothtrap\Serializer;
+use Mothtrap\Time;
 use Throwable;
 
 /**

@@ -19,6 +19,6 @@ function call_it(): never
 try {
     call_it();
 } catch (Throwable $error) {
-    $builder = new Rustybar\Event\StacktraceBuilder(new Rustybar\Options(['release' => null]));
+    $builder = new Mothtrap\Event\StacktraceBuilder(new Mothtrap\Options(['release' => null]));
     echo json_encode($builder->fromThrowable($error));
 }

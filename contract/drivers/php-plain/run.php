@@ -7,11 +7,11 @@ declare(strict_types=1);
 
 require __DIR__ . '/../../../vendor/autoload.php';
 
-use Rustybar\Client;
-use Rustybar\Level;
-use Rustybar\Options;
-use Rustybar\Rustybar;
-use Rustybar\Scope;
+use Mothtrap\Client;
+use Mothtrap\Level;
+use Mothtrap\Mothtrap;
+use Mothtrap\Options;
+use Mothtrap\Scope;
 
 $scenario = $argv[1] ?? '';
 $output = ['ok' => true];
@@ -26,7 +26,7 @@ function done(array $output): void
  */
 function client(array $options = []): Client
 {
-    return Rustybar::init($options + ['mode' => 'worker', 'key' => getenv('RUSTYBAR_SERVER_KEY')]);
+    return Mothtrap::init($options + ['mode' => 'worker', 'key' => getenv('MOTHTRAP_SERVER_KEY')]);
 }
 
 function contract_inner(): never
@@ -238,10 +238,22 @@ $scenarios = [
             $client->flush();
         }
     },
+    'unsupported_type_legacy_header' => static function (): void {
+        $client = client();
+        foreach ([1, 2] as $n) {
+            $client->captureMessage('Unsupported ' . $n);
+            $client->flush();
+        }
+    },
+    'protocol_header' => static function (): void {
+        $client = client();
+        $client->captureMessage('Protocol check');
+        $client->flush();
+    },
     'invalid_key' => static function () use (&$output): void {
         $errors = 0;
         $client = client([
-            'key' => getenv('RUSTYBAR_DISABLED_SERVER_KEY'),
+            'key' => getenv('MOTHTRAP_DISABLED_SERVER_KEY'),
             'logger' => static function () use (&$errors): void {
                 $errors++;
             },
@@ -283,11 +295,11 @@ $scenarios = [
     },
     'sdk_never_throws' => static function () use (&$output): void {
         $cases = [];
-        foreach (['down' => getenv('RUSTYBAR_DOWN_URL'), 'slow' => getenv('RUSTYBAR_URL'), 'html' => getenv('RUSTYBAR_URL')] as $name => $url) {
+        foreach (['down' => getenv('MOTHTRAP_DOWN_URL'), 'slow' => getenv('MOTHTRAP_URL'), 'html' => getenv('MOTHTRAP_URL')] as $name => $url) {
             $start = microtime(true);
             $ok = true;
             try {
-                $client = new Client(new Options(['url' => $url, 'key' => getenv('RUSTYBAR_SERVER_KEY'), 'mode' => 'request', 'logger' => static function (): void {}]));
+                $client = new Client(new Options(['url' => $url, 'key' => getenv('MOTHTRAP_SERVER_KEY'), 'mode' => 'request', 'logger' => static function (): void {}]));
                 $client->captureMessage('Never throws ' . $name);
                 $client->flush();
             } catch (Throwable) {

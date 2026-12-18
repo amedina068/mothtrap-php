@@ -2,10 +2,10 @@
 
 declare(strict_types=1);
 
-namespace Rustybar\Tests\Unit;
+namespace Mothtrap\Tests\Unit;
 
+use Mothtrap\Release;
 use PHPUnit\Framework\TestCase;
-use Rustybar\Release;
 
 final class ReleaseTest extends TestCase
 {
@@ -13,13 +13,15 @@ final class ReleaseTest extends TestCase
 
     protected function setUp(): void
     {
-        $this->dir = sys_get_temp_dir() . '/rustybar-release-' . bin2hex(random_bytes(4));
+        $this->dir = sys_get_temp_dir() . '/mothtrap-release-' . bin2hex(random_bytes(4));
         mkdir($this->dir . '/.git/refs/heads', 0777, true);
+        putenv('MOTHTRAP_RELEASE');
         putenv('RUSTYBAR_RELEASE');
     }
 
     protected function tearDown(): void
     {
+        putenv('MOTHTRAP_RELEASE');
         putenv('RUSTYBAR_RELEASE');
         self::removeTree($this->dir);
     }
@@ -42,10 +44,24 @@ final class ReleaseTest extends TestCase
 
     public function test_the_environment_variable_wins(): void
     {
-        putenv('RUSTYBAR_RELEASE=shop@2.4.0');
+        putenv('MOTHTRAP_RELEASE=shop@2.4.0');
         file_put_contents($this->dir . '/.git/HEAD', str_repeat('a', 40));
 
         self::assertSame('shop@2.4.0', Release::detect($this->dir));
+    }
+
+    public function test_the_old_environment_variable_is_a_fallback(): void
+    {
+        putenv('RUSTYBAR_RELEASE=shop@2.3.0');
+        file_put_contents($this->dir . '/.git/HEAD', str_repeat('a', 40));
+
+        self::assertSame('shop@2.3.0', Release::detect($this->dir));
+        self::assertTrue(Release::usesDeprecatedEnv());
+
+        putenv('MOTHTRAP_RELEASE=shop@2.4.0');
+
+        self::assertSame('shop@2.4.0', Release::detect($this->dir));
+        self::assertFalse(Release::usesDeprecatedEnv());
     }
 
     public function test_a_detached_head_gives_the_short_sha(): void

@@ -2,10 +2,10 @@
 
 declare(strict_types=1);
 
-namespace Rustybar\Tests\Integration;
+namespace Mothtrap\Tests\Integration;
 
+use Mothtrap\Tests\Support\ReferenceServer;
 use PHPUnit\Framework\TestCase;
-use Rustybar\Tests\Support\ReferenceServer;
 
 /**
  * Runs small PHP scripts in their own process, so the handlers of the SDK
@@ -26,8 +26,8 @@ final class HandlersTest extends TestCase
     {
         $command = [PHP_BINARY, '-d', 'memory_limit=' . $memoryLimit, '-d', 'display_errors=stderr', __DIR__ . '/scripts/' . $script];
         $process = proc_open($command, [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, null, [
-            'RUSTYBAR_URL' => ReferenceServer::url(),
-            'RUSTYBAR_KEY' => ReferenceServer::SERVER_KEY,
+            'MOTHTRAP_URL' => ReferenceServer::url(),
+            'MOTHTRAP_KEY' => ReferenceServer::SERVER_KEY,
             'PATH' => (string) getenv('PATH'),
         ]);
         self::assertIsResource($process);

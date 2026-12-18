@@ -6,4 +6,4 @@ require __DIR__ . '/bootstrap.php';
 
 echo $undefinedVariable;
 trigger_error('a user warning', E_USER_WARNING);
-Rustybar\Rustybar::captureMessage('after the warning');
+Mothtrap\Mothtrap::captureMessage('after the warning');

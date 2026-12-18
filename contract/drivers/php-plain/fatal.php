@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 require __DIR__ . '/../../../vendor/autoload.php';
 
-Rustybar\Rustybar::init([
-    'key' => getenv('RUSTYBAR_SERVER_KEY'),'mode' => 'request']);
+Mothtrap\Mothtrap::init([
+    'key' => getenv('MOTHTRAP_SERVER_KEY'),'mode' => 'request']);
 
 $data = [];
 while (true) {

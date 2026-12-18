@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Rustybar;
+namespace Mothtrap;
 
 /**
  * Makes lowercase UUID v4 values for the item ids (PROTOCOL.md, section 8).

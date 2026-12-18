@@ -2,15 +2,15 @@
 
 declare(strict_types=1);
 
-namespace Rustybar\Tests\Integration;
+namespace Mothtrap\Tests\Integration;
 
+use Mothtrap\Http\CurlClient;
+use Mothtrap\Http\HttpClientInterface;
+use Mothtrap\Http\HttpResponse;
+use Mothtrap\Http\NetworkException;
+use Mothtrap\Http\StreamClient;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
-use Rustybar\Http\CurlClient;
-use Rustybar\Http\HttpClientInterface;
-use Rustybar\Http\HttpResponse;
-use Rustybar\Http\NetworkException;
-use Rustybar\Http\StreamClient;
 
 /**
  * Audit P12: the response body has a size cap, and the stream client has a

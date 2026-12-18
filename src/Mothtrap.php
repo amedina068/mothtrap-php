@@ -2,20 +2,20 @@
 
 declare(strict_types=1);
 
-namespace Rustybar;
+namespace Mothtrap;
 
-use Rustybar\Transport\SendResult;
+use Mothtrap\Transport\SendResult;
 use Throwable;
 
 /**
  * The global entry point of the SDK.
  *
- *     Rustybar\Rustybar::init(['url' => 'https://errors.example.com', 'key' => 'rbs_...']);
- *     Rustybar\Rustybar::captureException($exception);
+ *     Mothtrap\Mothtrap::init(['url' => 'https://errors.example.com', 'key' => 'mts_...']);
+ *     Mothtrap\Mothtrap::captureException($exception);
  *
  * Each method does nothing before init() and never throws.
  */
-final class Rustybar
+final class Mothtrap
 {
     private static ?Client $client = null;
 

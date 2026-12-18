@@ -2,19 +2,19 @@
 
 declare(strict_types=1);
 
-namespace Rustybar\Tests\Unit;
+namespace Mothtrap\Tests\Unit;
 
 use InvalidArgumentException;
+use Mothtrap\Client;
+use Mothtrap\Http\CurlClient;
+use Mothtrap\Http\NetworkException;
+use Mothtrap\Http\StreamClient;
+use Mothtrap\Options;
+use Mothtrap\Serializer;
+use Mothtrap\Tests\Support\FakeHttpClient;
+use Mothtrap\Transport\NullTransport;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
-use Rustybar\Client;
-use Rustybar\Http\CurlClient;
-use Rustybar\Http\NetworkException;
-use Rustybar\Http\StreamClient;
-use Rustybar\Options;
-use Rustybar\Serializer;
-use Rustybar\Tests\Support\FakeHttpClient;
-use Rustybar\Transport\NullTransport;
 
 /**
  * The repro cases of the security audit of 2026-12-16, P6 and P7: the
@@ -91,8 +91,8 @@ final class KeySafetyTest extends TestCase
         yield 'localhost' => ['http://localhost:8000'];
         yield 'ipv4 loopback' => ['http://127.0.0.1:8000'];
         yield 'ipv6 loopback' => ['http://[::1]:8000'];
-        yield 'test domain' => ['http://rustybar.test'];
-        yield 'compose service name' => ['http://rustybar:8000'];
+        yield 'test domain' => ['http://mothtrap.test'];
+        yield 'compose service name' => ['http://mothtrap:8000'];
         yield 'private ipv4' => ['http://172.18.0.5:8000'];
     }
 
@@ -103,6 +103,42 @@ final class KeySafetyTest extends TestCase
 
         self::assertTrue($client->isEnabled());
         self::assertSame([], $this->logged);
+    }
+
+    /**
+     * @return iterable<string, array{string}>
+     */
+    public static function serverKeys(): iterable
+    {
+        yield 'server key' => ['mts_0123456789abcdef0123456789abcdef'];
+        yield 'server key from before the rename' => ['rbs_0123456789abcdef0123456789abcdef'];
+    }
+
+    #[DataProvider('serverKeys')]
+    public function test_both_server_key_prefixes_are_accepted(string $key): void
+    {
+        $client = $this->client(['key' => $key]);
+
+        self::assertTrue($client->isEnabled());
+        self::assertSame([], $this->logged);
+    }
+
+    /**
+     * @return iterable<string, array{string}>
+     */
+    public static function browserKeys(): iterable
+    {
+        yield 'browser key' => ['mtp_0123456789abcdef0123456789abcdef'];
+        yield 'browser key from before the rename' => ['rbp_0123456789abcdef0123456789abcdef'];
+    }
+
+    #[DataProvider('browserKeys')]
+    public function test_a_browser_key_logs_an_error(string $key): void
+    {
+        $this->client(['key' => $key]);
+
+        self::assertCount(1, $this->logged);
+        self::assertStringContainsString('browser key', $this->logged[0]);
     }
 
     /**

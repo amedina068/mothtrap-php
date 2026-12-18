@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Rustybar\Transport;
+namespace Mothtrap\Transport;
 
 /**
  * Keeps the items in memory and sends nothing. Use it in the tests of an app.
@@ -14,7 +14,7 @@ final class MemoryTransport implements TransportInterface
 
     public function send(array $items, array $sdk): array
     {
-        $this->batches[] = ['sent_at' => \Rustybar\Time::format(microtime(true)), 'sdk' => $sdk, 'items' => $items];
+        $this->batches[] = ['sent_at' => \Mothtrap\Time::format(microtime(true)), 'sdk' => $sdk, 'items' => $items];
         $ids = array_map(static fn(array $item): string => $item['id'], $items);
 
         return [new SendResult(

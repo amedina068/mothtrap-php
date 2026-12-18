@@ -2,10 +2,10 @@
 
 declare(strict_types=1);
 
-namespace Rustybar\Event;
+namespace Mothtrap\Event;
 
-use Rustybar\Options;
-use Rustybar\Serializer;
+use Mothtrap\Options;
+use Mothtrap\Serializer;
 use Throwable;
 
 /**

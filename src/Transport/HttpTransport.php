@@ -2,23 +2,23 @@
 
 declare(strict_types=1);
 
-namespace Rustybar\Transport;
+namespace Mothtrap\Transport;
 
 use Closure;
-use Rustybar\Http\CurlClient;
-use Rustybar\Http\HttpClientInterface;
-use Rustybar\Http\HttpResponse;
-use Rustybar\Http\NetworkException;
-use Rustybar\Http\StreamClient;
-use Rustybar\Options;
-use Rustybar\SdkLogger;
-use Rustybar\Time;
-use Rustybar\Version;
+use Mothtrap\Http\CurlClient;
+use Mothtrap\Http\HttpClientInterface;
+use Mothtrap\Http\HttpResponse;
+use Mothtrap\Http\NetworkException;
+use Mothtrap\Http\StreamClient;
+use Mothtrap\Options;
+use Mothtrap\SdkLogger;
+use Mothtrap\Time;
+use Mothtrap\Version;
 
 /**
  * Sends batches to POST /api/ingest/v1/batch and obeys the answers of
  * PROTOCOL.md, sections 6 and 7: the retry rules, Retry-After,
- * Rustybar-Rate-Limits, the split on 413 and the turn-off state.
+ * Mothtrap-Rate-Limits, the split on 413 and the turn-off state.
  */
 final class HttpTransport implements TransportInterface
 {
@@ -147,7 +147,7 @@ final class HttpTransport implements TransportInterface
             $headers = [
                 'Authorization' => 'Bearer ' . $this->options->key,
                 'Content-Type' => 'application/json',
-                'Rustybar-Protocol' => Version::PROTOCOL,
+                'Mothtrap-Protocol' => Version::PROTOCOL,
                 'User-Agent' => (is_string($sdk['name'] ?? null) ? $sdk['name'] : Version::SDK_NAME) . '/' . (is_string($sdk['version'] ?? null) ? $sdk['version'] : Version::SDK_VERSION),
             ];
             if ($this->options->compress && strlen($body) > self::GZIP_OVER && function_exists('gzencode')) {
@@ -183,14 +183,14 @@ final class HttpTransport implements TransportInterface
             $status = $response->status;
 
             if ($status === 202 || $status === 422) {
-                $this->state->applyRateLimitHeader($response->header('rustybar-rate-limits'));
+                $this->state->applyRateLimitHeader(self::rateLimitHeader($response));
 
                 return [$this->result($response, $json, $code, $message, $ids, $attempt)];
             }
 
             if ($status === 429) {
                 $wait = self::retryAfter($response->header('retry-after')) ?? 60.0;
-                if (! $this->state->applyRateLimitHeader($response->header('rustybar-rate-limits'))) {
+                if (! $this->state->applyRateLimitHeader(self::rateLimitHeader($response))) {
                     $this->state->block([], $wait);
                 }
                 if ($attempt <= $retries && $wait <= $this->options->maxRetryWait && $canWait($wait)) {
@@ -266,6 +266,15 @@ final class HttpTransport implements TransportInterface
     }
 
     /**
+     * Reads Mothtrap-Rate-Limits, else Rustybar-Rate-Limits. A server from
+     * before the rename sends only the old name.
+     */
+    private static function rateLimitHeader(HttpResponse $response): ?string
+    {
+        return $response->header('mothtrap-rate-limits') ?? $response->header('rustybar-rate-limits');
+    }
+
+    /**
      * Full jitter: a random wait between 0 and 1, 2, 4 ... seconds, at most 60.
      */
     private function backoff(int $attempt): float
@@ -301,13 +310,13 @@ final class HttpTransport implements TransportInterface
     private static function turnOffMessage(int $status, ?string $code, ?string $message): string
     {
         $fix = match ($code) {
-            'missing_key', 'malformed_key' => 'Set the key option (RUSTYBAR_KEY) to the server key of the project. A server key starts with rbs_.',
+            'missing_key', 'malformed_key' => 'Set the key option (MOTHTRAP_KEY) to the server key of the project. A server key starts with mts_, or with rbs_ for a key from before the rename.',
             'invalid_key' => 'Copy the current server key from the Keys page of the project.',
             'key_disabled' => 'Turn the key on in the Keys page, or use another key.',
             'key_in_query' => 'Send the server key in the Authorization header.',
-            'server_key_in_browser' => 'Use the browser key (rbp_) in the front end.',
-            'unknown_version' => 'The rustybar server is older than v0.4.0. Upgrade the server.',
-            null => $status === 404 ? 'The rustybar server is older than v0.4.0, or the URL is wrong.' : 'Read the answer of the server.',
+            'server_key_in_browser' => 'Use the browser key (mtp_ or rbp_) in the front end.',
+            'unknown_version' => 'The server is older than v0.4.0. Upgrade the server.',
+            null => $status === 404 ? 'The server is older than v0.4.0, or the URL is wrong.' : 'Read the answer of the server.',
             default => 'Read the answer of the server.',
         };
 

@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Rustybar;
+namespace Mothtrap;
 
 use Closure;
 
@@ -38,7 +38,7 @@ final class SdkLogger
         $this->seen[$message] = true;
 
         try {
-            ($this->writer)('[rustybar] ' . $message);
+            ($this->writer)('[mothtrap] ' . $message);
         } catch (\Throwable) {
             // The logger of the app failed. The SDK never throws into the app.
         }

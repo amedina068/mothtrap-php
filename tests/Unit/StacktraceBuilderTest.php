@@ -2,13 +2,13 @@
 
 declare(strict_types=1);
 
-namespace Rustybar\Tests\Unit;
+namespace Mothtrap\Tests\Unit;
 
+use Mothtrap\Event\StacktraceBuilder;
+use Mothtrap\Options;
+use Mothtrap\Tests\Fixtures\Thrower;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
-use Rustybar\Event\StacktraceBuilder;
-use Rustybar\Options;
-use Rustybar\Tests\Fixtures\Thrower;
 use Throwable;
 
 final class StacktraceBuilderTest extends TestCase

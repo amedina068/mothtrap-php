@@ -2,16 +2,16 @@
 
 declare(strict_types=1);
 
-namespace Rustybar\Tests\Unit;
+namespace Mothtrap\Tests\Unit;
 
+use Mothtrap\Client;
+use Mothtrap\Event\RequestCollector;
+use Mothtrap\Options;
+use Mothtrap\Tests\Fixtures\SecretThrower;
+use Mothtrap\Tests\Support\Schema;
+use Mothtrap\Transport\MemoryTransport;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
-use Rustybar\Client;
-use Rustybar\Event\RequestCollector;
-use Rustybar\Options;
-use Rustybar\Tests\Fixtures\SecretThrower;
-use Rustybar\Tests\Support\Schema;
-use Rustybar\Transport\MemoryTransport;
 use Throwable;
 
 /**

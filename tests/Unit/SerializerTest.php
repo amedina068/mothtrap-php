@@ -2,11 +2,11 @@
 
 declare(strict_types=1);
 
-namespace Rustybar\Tests\Unit;
+namespace Mothtrap\Tests\Unit;
 
+use Mothtrap\Level;
+use Mothtrap\Serializer;
 use PHPUnit\Framework\TestCase;
-use Rustybar\Level;
-use Rustybar\Serializer;
 use stdClass;
 
 final class SerializerTest extends TestCase

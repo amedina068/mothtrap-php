@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Rustybar\Http;
+namespace Mothtrap\Http;
 
 /**
  * Sends with ext-curl.

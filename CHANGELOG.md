@@ -1,12 +1,32 @@
 # Changelog
 
-All notable changes to `rustybar/rustybar-php` are in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The package uses [Semantic Versioning](https://semver.org/).
+All notable changes to `mothtrap/mothtrap-php` (formerly `rustybar/rustybar-php`) are in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The package uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-17
+
+rustybar is now Mothtrap. This release renames the package. The options and the behavior stay the same. The README section "Upgrade from rustybar-php 0.1" gives the steps.
+
+### Added
+
+- The key check and the scrubber accept the new key prefixes `mts_` (server) and `mtp_` (browser). The old prefixes `rbs_` and `rbp_` stay valid.
+
 ### Changed
 
-- Tests: the contract suite uses the `rustybar-protocol` tag `protocol-v1.0.6` (`.protocol-ref`). Before, it used `protocol-v1.0.3`. The SDK code does not change.
+- The package is `mothtrap/mothtrap-php`. Before, it was `rustybar/rustybar-php`. The repo is `amedina068/mothtrap-php`.
+- The namespace is `Mothtrap\`. Before, it was `Rustybar\`. The entry point `Rustybar\Rustybar` is now `Mothtrap\Mothtrap`.
+- The SDK name in each batch and in the `User-Agent` is `mothtrap.php`. The package in `sdk.packages` is `composer:mothtrap/mothtrap-php`.
+- The environment variables are `MOTHTRAP_URL`, `MOTHTRAP_KEY`, `MOTHTRAP_ENVIRONMENT` and `MOTHTRAP_RELEASE`.
+- The SDK speaks protocol 1.1. It sends the header `Mothtrap-Protocol: 1.1`. Before, it sent `Rustybar-Protocol: 1.0`. Protocol 1.1 changes only the names, so the server v0.4.0 accepts the new requests.
+- The SDK reads the rate limits from `Mothtrap-Rate-Limits`.
+- The SDK log lines have the prefix `[mothtrap]`. The key names in the state store start with `mothtrap.`. The note in `extra` of an event that the SDK cut to 1 MiB has the key `_mothtrap`.
+- Tests: the contract suite uses the `mothtrap-protocol` tag `protocol-v1.1.0` (`.protocol-ref`), with the new scenarios `protocol_header` and `unsupported_type_legacy_header`. Before, it used `protocol-v1.0.3`.
+
+### Deprecated
+
+- The old environment variables `RUSTYBAR_URL`, `RUSTYBAR_KEY`, `RUSTYBAR_ENVIRONMENT` and `RUSTYBAR_RELEASE`. The SDK reads an old name when the new name is not set, and logs one warning for each old name. Version 1.0.0 removes them.
+- The answer header `Rustybar-Rate-Limits`. The SDK reads it when the answer has no `Mothtrap-Rate-Limits`, for example from rustybar v0.4.0.
 
 ## [0.1.2] - 2026-12-17
 

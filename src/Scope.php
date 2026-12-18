@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Rustybar;
+namespace Mothtrap;
 
 /**
  * The data that the app attaches to the next events: user, tags, contexts,

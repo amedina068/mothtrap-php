@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Rustybar\Event;
+namespace Mothtrap\Event;
 
 use Closure;
 

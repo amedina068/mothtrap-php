@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Rustybar;
+namespace Mothtrap;
 
 /**
  * The levels of protocol v1 (PROTOCOL.md, section 10).

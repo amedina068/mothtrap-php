@@ -2,11 +2,11 @@
 
 declare(strict_types=1);
 
-namespace Rustybar\Tests\Unit;
+namespace Mothtrap\Tests\Unit;
 
+use Mothtrap\Options;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
-use Rustybar\Options;
 
 /**
  * The http:// rule of Options::urlProblem(). The SDK accepts http:// only
@@ -27,19 +27,19 @@ final class InternalHostTest extends TestCase
         yield 'localhost with a trailing dot' => ['http://localhost.'];
         yield 'scheme in uppercase' => ['HTTP://localhost'];
 
-        yield 'compose service name' => ['http://rustybar'];
-        yield 'compose service name with a port' => ['http://rustybar:8080'];
-        yield 'compose service name in uppercase' => ['http://RUSTYBAR'];
+        yield 'compose service name' => ['http://mothtrap'];
+        yield 'compose service name with a port' => ['http://mothtrap:8080'];
+        yield 'compose service name in uppercase' => ['http://MOTHTRAP'];
         yield 'compose service name with a hyphen' => ['http://rusty-bar'];
         yield 'compose service name with an underscore' => ['http://rusty_bar'];
 
-        yield 'test domain' => ['http://rustybar.test'];
-        yield 'test domain with a trailing dot' => ['http://rustybar.test.'];
-        yield 'internal domain' => ['http://rustybar.internal'];
+        yield 'test domain' => ['http://mothtrap.test'];
+        yield 'test domain with a trailing dot' => ['http://mothtrap.test.'];
+        yield 'internal domain' => ['http://mothtrap.internal'];
         yield 'docker host name' => ['http://host.docker.internal:8000'];
-        yield 'internal domain in mixed case' => ['http://RustyBar.Internal'];
-        yield 'local domain' => ['http://rustybar.local'];
-        yield 'localhost subdomain' => ['http://rustybar.localhost'];
+        yield 'internal domain in mixed case' => ['http://Mothtrap.Internal'];
+        yield 'local domain' => ['http://mothtrap.local'];
+        yield 'localhost subdomain' => ['http://mothtrap.localhost'];
 
         yield 'ipv4 loopback' => ['http://127.0.0.1:8000'];
         yield 'ipv4 loopback range' => ['http://127.1.2.3'];
@@ -73,12 +73,12 @@ final class InternalHostTest extends TestCase
         yield 'public name with a trailing dot' => ['http://errors.example.com.'];
         yield 'test as a prefix' => ['http://test.example.com'];
         yield 'localhost as a prefix' => ['http://localhost.example.com'];
-        yield 'internal as a middle label' => ['http://rustybar.internal.example.com'];
+        yield 'internal as a middle label' => ['http://mothtrap.internal.example.com'];
         yield 'private ip as a prefix of a name' => ['http://10.0.0.1.example.com'];
-        yield 'single label with a trailing dot' => ['http://rustybar.'];
+        yield 'single label with a trailing dot' => ['http://mothtrap.'];
         yield 'top-level domain with a trailing dot' => ['http://ai.'];
         yield 'empty first label' => ['http://.internal'];
-        yield 'encoded dot' => ['http://rustybar%2einternal'];
+        yield 'encoded dot' => ['http://mothtrap%2einternal'];
 
         yield 'public ipv4' => ['http://8.8.8.8'];
         yield 'below 172.16/12' => ['http://172.15.255.255'];
@@ -107,9 +107,9 @@ final class InternalHostTest extends TestCase
         yield 'ipv4-mapped metadata' => ['http://[::ffff:169.254.169.254]'];
         yield 'ipv4-mapped public address' => ['http://[::ffff:8.8.8.8]'];
 
-        yield 'user info on an internal host' => ['http://user:pass@rustybar'];
-        yield 'other scheme on an internal host' => ['ftp://rustybar'];
-        yield 'no scheme' => ['rustybar'];
+        yield 'user info on an internal host' => ['http://user:pass@mothtrap'];
+        yield 'other scheme on an internal host' => ['ftp://mothtrap'];
+        yield 'no scheme' => ['mothtrap'];
     }
 
     #[DataProvider('refusedUrls')]

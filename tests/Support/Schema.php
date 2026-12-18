@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Rustybar\Tests\Support;
+namespace Mothtrap\Tests\Support;
 
 use Opis\JsonSchema\Errors\ErrorFormatter;
 use Opis\JsonSchema\Validator;
@@ -10,13 +10,14 @@ use PHPUnit\Framework\Assert;
 
 /**
  * Validates batches against protocol/ingest-v1.schema.json of the pinned
- * rustybar-protocol tag. scripts/fetch-protocol.sh gets that tag.
+ * mothtrap-protocol tag. scripts/fetch-protocol.sh gets that tag.
  */
 final class Schema
 {
     private static ?Validator $validator = null;
 
-    private const ID = 'https://github.com/amedina068/rustybar-protocol/raw/main/protocol/ingest-v1.schema.json';
+    /** The $id of the schema file. The protocol tag sets it. */
+    private static ?string $id = null;
 
     public static function path(): string
     {
@@ -28,11 +29,25 @@ final class Schema
         return $path;
     }
 
+    private static function id(): string
+    {
+        if (self::$id === null) {
+            $schema = json_decode((string) file_get_contents(self::path()), true);
+            $id = is_array($schema) ? ($schema['$id'] ?? null) : null;
+            if (! is_string($id)) {
+                Assert::fail('protocol/ingest-v1.schema.json has no $id.');
+            }
+            self::$id = $id;
+        }
+
+        return self::$id;
+    }
+
     private static function validator(): Validator
     {
         if (self::$validator === null) {
             $validator = new Validator();
-            $validator->resolver()?->registerFile(self::ID, self::path());
+            $validator->resolver()?->registerFile(self::id(), self::path());
             $validator->setMaxErrors(5);
             self::$validator = $validator;
         }
@@ -55,7 +70,7 @@ final class Schema
     {
         $batch = json_decode($json, true);
         $data = json_decode($json);
-        $result = self::validator()->validate($data, self::ID);
+        $result = self::validator()->validate($data, self::id());
         if (! $result->isValid()) {
             $errors = (new ErrorFormatter())->format($result->error());
             Assert::fail('The batch does not match the schema: ' . json_encode($errors, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n" . json_encode($batch, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
@@ -72,7 +87,7 @@ final class Schema
     {
         self::assertValidBatch([
             'sent_at' => '2026-12-16T10:00:00.000Z',
-            'sdk' => ['name' => 'rustybar.php', 'version' => '0.1.0'],
+            'sdk' => ['name' => 'mothtrap.php', 'version' => '0.1.0'],
             'items' => [['type' => 'event', 'id' => '00000000-0000-4000-8000-000000000001', 'data' => $event]],
         ]);
     }
