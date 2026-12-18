@@ -262,7 +262,9 @@ final class HttpTransport implements TransportInterface
         }
         $projectId = is_int($json['project_id'] ?? null) ? $json['project_id'] : null;
 
-        return new SendResult($response->status, $code, $message, $items, $projectId, $ids, $attempt);
+        $protocol = $response->header('mothtrap-protocol') ?? $response->header('rustybar-protocol');
+
+        return new SendResult($response->status, $code, $message, $items, $projectId, $ids, $attempt, $protocol);
     }
 
     /**

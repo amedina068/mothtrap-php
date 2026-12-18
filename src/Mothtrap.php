@@ -152,6 +152,15 @@ final class Mothtrap
         return self::$client?->flush() ?? [];
     }
 
+    /**
+     * Sends a deploy item now and waits for the answer.
+     */
+    public static function deploy(Deploy $deploy): DeployResult
+    {
+        return self::$client?->deploy($deploy)
+            ?? DeployResult::refused('no_client', 'The SDK has no client. Call Mothtrap::init() first.');
+    }
+
     public static function lastEventId(): ?string
     {
         return self::$client?->lastEventId();

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Mothtrap\Tests\Integration;
 
 use Mothtrap\Client;
+use Mothtrap\Deploy;
 use Mothtrap\Http\CurlClient;
 use Mothtrap\Http\HttpClientInterface;
 use Mothtrap\Http\StreamClient;
@@ -161,5 +162,39 @@ final class ReferenceServerTest extends TestCase
         $statuses = array_column(ReferenceServer::requests(), 'status');
         self::assertSame([202, 202, 429], $statuses);
         self::assertSame(['event' => 1], $client->state()->dropped());
+    }
+
+    #[DataProvider('httpClients')]
+    public function test_a_server_of_protocol_1_2_accepts_a_deploy(HttpClientInterface $http): void
+    {
+        if (! ReferenceServer::acceptsDeploys()) {
+            self::markTestSkipped('The pinned mothtrap-protocol tag has no deploy item. Set MOTHTRAP_PROTOCOL_DIR to a checkout of protocol 1.2.');
+        }
+        $result = $this->client($http)->deploy(new Deploy('shop@2.4.0', 'testing', commit: 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678', repository: 'acme/shop', name: 'ci #1'));
+
+        self::assertTrue($result->ok(), $result->message);
+        $deploys = ReferenceServer::deploys();
+        self::assertCount(1, $deploys);
+        self::assertSame(['sha' => 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678', 'repository' => 'acme/shop'], $deploys[0]['data']['commit']);
+        self::assertSame([], ReferenceServer::events());
+    }
+
+    public function test_a_server_of_protocol_1_1_refuses_a_deploy_with_a_clear_message(): void
+    {
+        ReferenceServer::configure(['supportedTypes' => ['event'], 'protocolVersion' => '1.1']);
+        $result = $this->client(new CurlClient())->deploy(new Deploy('shop@2.4.0', 'testing'));
+
+        self::assertFalse($result->ok());
+        self::assertSame('unsupported_item_type', $result->code);
+        self::assertStringContainsString('Mothtrap server v0.6.0 or later', $result->message);
+        self::assertStringContainsString('protocol 1.1', $result->message);
+    }
+
+    public function test_the_server_refuses_a_deploy_with_a_browser_key_and_the_sdk_never_sends_it(): void
+    {
+        $result = $this->client(new CurlClient(), ['key' => ReferenceServer::BROWSER_KEY])->deploy(new Deploy('shop@2.4.0', 'testing'));
+
+        self::assertSame('browser_key', $result->code);
+        self::assertSame([], ReferenceServer::requests());
     }
 }
