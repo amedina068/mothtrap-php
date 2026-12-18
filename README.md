@@ -8,6 +8,7 @@ This package has no framework code. For a Laravel app, install [`mothtrap/mothtr
 
 | SDK | Protocol | Oldest mothtrap | PHP |
 |---|---|---|---|
+| Unreleased (`main`) | 1.2 | v0.4.0 for events, v0.6.0 for deploys | 8.2, 8.3, 8.4, 8.5 |
 | 0.2.x | 1.1 | v0.4.0 | 8.2, 8.3, 8.4, 8.5 |
 | 0.1.x | 1.0 | v0.4.0 | 8.2, 8.3, 8.4, 8.5 |
 
@@ -85,6 +86,76 @@ A message with a placeholder, such as `{order}`, keeps its template. Mothtrap gr
 | `Mothtrap::flush(): array` | Sends the buffered events now. Returns one `SendResult` for each request. |
 
 Each method does nothing before `init()`. Each method catches its own errors. The SDK never throws into the app.
+
+## Send a deploy
+
+A deploy tells Mothtrap that a release went to an environment, and which commit it holds. Then Mothtrap knows the commit of each event of that release. A deploy needs Mothtrap server v0.6.0 or later (protocol 1.2).
+
+Send one deploy from the deploy script, after the new release is live:
+
+```php
+use Mothtrap\Deploy;
+use Mothtrap\GitInfo;
+use Mothtrap\Mothtrap;
+
+$client = Mothtrap::init(['register_error_handlers' => false]);
+
+$result = $client->deploy(new Deploy(
+    release: 'shop@2.4.0',
+    environment: 'production',
+    commit: GitInfo::detectCommit(__DIR__),
+    repository: GitInfo::detectRepository(__DIR__),
+    name: 'forge #123',
+    url: 'https://forge.example.com/deployments/123',
+));
+
+echo $result->message, "\n";
+exit($result->ok() ? 0 : 1);
+```
+
+`Client::deploy()` sends the deploy at once, in its own request, and waits for the answer. The buffered events stay in the buffer. The method never throws. `Mothtrap::deploy()` does the same with the global client.
+
+| Field of `Deploy` | Rule |
+|---|---|
+| `release` | Necessary. 1 to 200 characters. Use the same value as the `release` option. |
+| `environment` | Necessary. 1 to 64 characters. Use the same value as the `environment` option. |
+| `commit` | 7 to 40 hex characters. Send the full 40 characters. The SDK changes uppercase to lowercase. |
+| `repository` | `owner/name`, for example `acme/shop`. Not a URL. It needs a `commit`. |
+| `name` | 1 to 200 characters, for example the deploy tool and its run number. |
+| `url` | The page of the deploy in the deploy tool. It starts with `http://` or `https://`, 2,048 characters or less. |
+| `startedAt`, `finishedAt` | A `DateTimeInterface`. The server uses `finishedAt`, else `startedAt`, else the time when it received the deploy. |
+
+The constructor of `Deploy` throws an `InvalidArgumentException` when a value breaks a rule. Thus a bad SHA, such as `HEAD`, never leaves the app. An empty optional value is the same as no value.
+
+`GitInfo` reads the git files and runs no shell command:
+
+| Method | Returns |
+|---|---|
+| `GitInfo::detectCommit(?string $root)` | `MOTHTRAP_COMMIT`, else the full SHA of `.git/HEAD`. A branch ref comes from its file, else from `.git/packed-refs`. |
+| `GitInfo::detectRepository(?string $root)` | `MOTHTRAP_REPOSITORY`, else the `origin` URL of `.git/config` as `owner/name`. Both `git@github.com:acme/shop.git` and `https://github.com/acme/shop.git` give `acme/shop`. |
+
+With no `.git` folder and no variable, both methods return `null`. Then the deploy has no commit, and the server still accepts it.
+
+`DeployResult` has these fields:
+
+| Field | Value |
+|---|---|
+| `ok()` | `true` when the server accepted the deploy. |
+| `message` | One line for people, for example "The server accepted the deploy." |
+| `code` | `null` on success. Else the code of the refusal (below). |
+| `id` | The item id of the deploy. |
+
+| `code` | Cause |
+|---|---|
+| `browser_key` | The key starts with `mtp_` or `rbp_`. Only a server key can send a deploy. The SDK sends no request. |
+| `missing_url_or_key`, `invalid_url` | The SDK has no URL or no key, or the URL is not valid. The SDK sends no request. |
+| `sdk_disabled` | The option `enabled` is `false`. |
+| `unsupported_item_type` | The server is older than v0.6.0. The message gives the protocol of the server. |
+| `item_type_not_allowed` | The server refused the key for deploys. |
+| `invalid_item` | The server refused a value. The message gives the server text. |
+| `network_error` | The request did not reach the server. |
+| `blocked`, `turned_off` | An earlier answer of the server blocks deploys or turned off the SDK. The SDK sends no request. |
+| An answer code, for example `key_disabled` | The server refused the request. The message gives the fix. |
 
 ## Upgrade from rustybar-php 0.1
 
@@ -250,6 +321,8 @@ scripts/fetch-protocol.sh
 | Contract suite | `node .mothtrap-protocol/contract/runner/run.mjs --root .` |
 
 The contract suite runs the `php-plain` driver of `contract/drivers/` against the scenarios of the pinned protocol tag. To test against a local checkout of mothtrap-protocol, set `MOTHTRAP_PROTOCOL_DIR` to its folder for the tests, and run its runner with `--root .`.
+
+The pinned tag has protocol 1.1, so it has no deploy item. Until `.protocol-ref` names a tag of protocol 1.2, the deploy tests validate the batches against `tests/Fixtures/deploy-1.2.schema.json`. That file is a copy of the deploy rules of protocol 1.2. The reference server test of a deploy runs only with a checkout of protocol 1.2 in `MOTHTRAP_PROTOCOL_DIR`.
 
 [`docs/RELEASING.md`](docs/RELEASING.md) describes the release to Packagist.
 

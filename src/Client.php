@@ -393,6 +393,112 @@ final class Client
     }
 
     /**
+     * Sends a deploy item now, in its own request, and waits for the answer.
+     * The buffered events stay in the buffer. It never throws: the result
+     * says if the server accepted the deploy, or why not.
+     *
+     * Only a server key can send a deploy. The SDK refuses a browser key
+     * (mtp_ or rbp_) before it sends a request.
+     */
+    public function deploy(Deploy $deploy): DeployResult
+    {
+        try {
+            if (! $this->options->enabled) {
+                return DeployResult::refused('sdk_disabled', 'The SDK is off (the option enabled is false), so it sent no deploy.');
+            }
+            $key = $this->options->key;
+            if ($key !== null && (str_starts_with($key, 'mtp_') || str_starts_with($key, 'rbp_'))) {
+                return DeployResult::refused('browser_key', 'The key is a browser key (mtp_ or rbp_). Only a server key (mts_, or rbs_ for a key from before the rename) can send a deploy. Copy the server key from the Keys page of the project.');
+            }
+            if ($this->transport instanceof NullTransport) {
+                if ($this->options->url === null || $key === null) {
+                    return DeployResult::refused('missing_url_or_key', 'The SDK has no URL or no key, so it sent no deploy. Set MOTHTRAP_URL and MOTHTRAP_KEY to the server URL and the server key of the project.');
+                }
+                $problem = Options::urlProblem($this->options->url);
+
+                return DeployResult::refused('invalid_url', ($problem ?? 'The URL is not valid.') . ' The SDK sent no deploy.');
+            }
+
+            $id = Uuid::v4();
+            $results = $this->transport->send([['type' => 'deploy', 'id' => $id, 'data' => $deploy->toArray()]], $this->sdk());
+
+            return $this->deployResult($id, $results);
+        } catch (Throwable $error) {
+            $this->logger->error('deploy failed: ' . $error->getMessage());
+
+            return DeployResult::refused('sdk_error', 'The SDK failed to send the deploy: ' . $error->getMessage());
+        }
+    }
+
+    /**
+     * @param  list<SendResult>  $results
+     */
+    private function deployResult(string $id, array $results): DeployResult
+    {
+        $result = $results === [] ? null : $results[count($results) - 1];
+        if ($result === null) {
+            $reason = $this->state->disabledReason();
+            if ($reason !== null) {
+                return DeployResult::refused('turned_off', sprintf('An earlier answer of the server (%s) turned off the SDK for 10 minutes, so it sent no deploy. Correct the cause, then try again.', $reason), $id);
+            }
+            if ($this->state->isBlocked('deploy')) {
+                return DeployResult::refused('blocked', 'An earlier answer of the server blocks deploy items for a short time (a rate limit, or a server that does not accept deploys), so the SDK sent no deploy. Try again later.', $id);
+            }
+
+            return DeployResult::refused('not_sent', 'The SDK sent no deploy. Read the log of the SDK for the cause.', $id);
+        }
+        if ($result->status === null) {
+            return DeployResult::refused('network_error', 'The deploy did not reach the server: ' . (string) $result->message, $id, $result);
+        }
+
+        // The request has one item, so the answer has one item result.
+        $item = $result->items[0] ?? null;
+        if ($item !== null) {
+            if (($item['status'] ?? null) === 'accepted') {
+                return new DeployResult(true, 'The server accepted the deploy.', null, $id, $result);
+            }
+            $error = is_array($item['error'] ?? null) ? $item['error'] : [];
+            $code = is_string($error['code'] ?? null) ? $error['code'] : 'rejected';
+            $message = is_string($error['message'] ?? null) ? $error['message'] : null;
+
+            return DeployResult::refused($code, self::deployItemMessage($code, $message, $result->protocol), $id, $result);
+        }
+
+        return DeployResult::refused($result->code ?? (string) $result->status, sprintf(
+            'The server refused the deploy with %d%s%s.%s',
+            $result->status,
+            $result->code !== null ? ' ' . $result->code : '',
+            $result->message !== null ? ' (' . rtrim($result->message, '.') . ')' : '',
+            self::deployFix($result->code, $result->status),
+        ), $id, $result);
+    }
+
+    private static function deployItemMessage(string $code, ?string $message, ?string $protocol): string
+    {
+        return match ($code) {
+            'unsupported_item_type' => 'The server does not accept deploy items. Deploys need Mothtrap server v0.6.0 or later (protocol 1.2).'
+                . ($protocol !== null ? ' The server has protocol ' . $protocol . '.' : ''),
+            'item_type_not_allowed' => 'The server refused the deploy because the key cannot send deploys. Only a server key can send a deploy.',
+            'rate_limited' => 'The server refused the deploy because of a rate limit. Try again later.',
+            default => sprintf('The server refused the deploy with %s.%s', $code, $message !== null ? ' ' . $message : ''),
+        };
+    }
+
+    private static function deployFix(?string $code, int $status): string
+    {
+        $fix = match ($code) {
+            'missing_key', 'malformed_key' => 'Set MOTHTRAP_KEY to the server key of the project. It starts with mts_, or with rbs_ for a key from before the rename.',
+            'invalid_key' => 'Copy the current server key from the Keys page of the project.',
+            'key_disabled' => 'Turn the key on in the Keys page, or use another key.',
+            'rate_limited', 'spool_full', 'too_many_failures', 'busy' => 'Wait for the time in Retry-After, then try again.',
+            'unknown_version' => 'The server is older than v0.4.0. Upgrade the server.',
+            default => $status === 404 ? 'The server is older than v0.4.0, or MOTHTRAP_URL is wrong.' : null,
+        };
+
+        return $fix === null ? '' : ' ' . $fix;
+    }
+
+    /**
      * The number of items in the buffer.
      */
     public function pending(): int

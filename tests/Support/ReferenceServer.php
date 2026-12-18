@@ -119,6 +119,26 @@ final class ReferenceServer
         return self::get('events');
     }
 
+    /**
+     * @return list<array<string, mixed>>
+     */
+    public static function deploys(): array
+    {
+        /** @var list<array<string, mixed>> */
+        return self::get('deploys');
+    }
+
+    /**
+     * True when the checkout of mothtrap-protocol has protocol 1.2 or later,
+     * so the reference server accepts deploy items.
+     */
+    public static function acceptsDeploys(): bool
+    {
+        $schema = json_decode((string) @file_get_contents(self::protocolDir() . '/protocol/ingest-v1.schema.json'), true);
+
+        return is_array($schema) && is_array($schema['$defs'] ?? null) && isset($schema['$defs']['deploy']);
+    }
+
     /** The control API of the reference server needs this header. */
     private const CONTROL_HEADER = 'mothtrap-control: 1';
 

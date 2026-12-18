@@ -14,6 +14,7 @@ final class SendResult
      * @param  string|null  $code  The error code of the answer, for example invalid_key.
      * @param  list<array<string, mixed>>  $items  The item results of a 202 or 422 answer.
      * @param  list<string>  $ids  The ids of the items in the request.
+     * @param  string|null  $protocol  The protocol version of the server, from Mothtrap-Protocol or Rustybar-Protocol of a 202 or 422 answer.
      */
     public function __construct(
         public readonly ?int $status,
@@ -23,6 +24,7 @@ final class SendResult
         public readonly ?int $projectId = null,
         public readonly array $ids = [],
         public readonly int $attempts = 1,
+        public readonly ?string $protocol = null,
     ) {}
 
     public function accepted(): int
