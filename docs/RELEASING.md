@@ -1,11 +1,11 @@
-# Releasing rustybar-php
+# Releasing mothtrap-php
 
 Packagist reads this repo. A tag `vX.Y.Z` on `main` makes a new version. Nothing is on Packagist yet. The owner must do the one-time setup first.
 
 ## One-time setup (the owner)
 
 1. Sign in to [packagist.org](https://packagist.org) with the GitHub account `amedina068`.
-2. Submit the repo URL `https://github.com/amedina068/rustybar-php`. The package name is `rustybar/rustybar-php`.
+2. Submit the repo URL `https://github.com/amedina068/mothtrap-php`. The package name is `mothtrap/mothtrap-php`.
 3. On the package page, make sure that the GitHub hook is active. If Packagist shows "not auto-updated", open the profile page of Packagist and click "Sync" for the GitHub hook. As an alternative, add a webhook in the GitHub repo settings:
    - Payload URL: `https://packagist.org/api/github?username=<packagist user>`
    - Content type: `application/json`
@@ -18,9 +18,10 @@ After step 3, each new tag updates Packagist in about one minute.
 ## Versions and tags
 
 - The tags are `vX.Y.Z`, for example `v0.1.0`. A pre-release has a suffix, for example `v0.2.0-beta.1`.
-- The tag `v0.1.0` is on `main` already. It is a git tag only. It lets `rustybar-laravel` require `rustybar/rustybar-php: ^0.1` through a `vcs` repository before Packagist has the package.
+- The tags `v0.1.x` have the old package name `rustybar/rustybar-php`. From `v0.2.0`, the package name is `mothtrap/mothtrap-php`.
+- The tags are git tags only. They let `mothtrap-laravel` require `mothtrap/mothtrap-php: ^0.2` through a `vcs` repository before Packagist has the package.
 - `1.0.0` comes after two owner apps ran the SDKs in production for two weeks (`PLAN.md`, section 4).
-- Each version of `rustybar-laravel` requires a range of this package. Make a release here first when `rustybar-laravel` needs a new feature of this package.
+- Each version of `mothtrap-laravel` requires a range of this package. Make a release here first when `mothtrap-laravel` needs a new feature of this package.
 
 ## Make a release
 
@@ -44,4 +45,4 @@ If `release.yml` fails, the tag is on Packagist already. Fix the problem and rel
 
 ## The protocol tag
 
-`.protocol-ref` pins a tag of [rustybar-protocol](https://github.com/amedina068/rustybar-protocol). To use a new protocol tag, change `.protocol-ref` in a pull request. CI then runs the tests and the contract suite against the new tag.
+`.protocol-ref` pins a tag of [mothtrap-protocol](https://github.com/amedina068/mothtrap-protocol). To use a new protocol tag, change `.protocol-ref` in a pull request. CI then runs the tests and the contract suite against the new tag.

@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Rustybar\Transport;
+namespace Mothtrap\Transport;
 
 final class MemoryStateStore implements StateStoreInterface
 {

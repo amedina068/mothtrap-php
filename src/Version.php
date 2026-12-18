@@ -2,13 +2,13 @@
 
 declare(strict_types=1);
 
-namespace Rustybar;
+namespace Mothtrap;
 
 final class Version
 {
-    public const SDK_NAME = 'rustybar.php';
+    public const SDK_NAME = 'mothtrap.php';
 
-    public const SDK_VERSION = '0.1.2';
+    public const SDK_VERSION = '0.2.0';
 
-    public const PROTOCOL = '1.0';
+    public const PROTOCOL = '1.1';
 }

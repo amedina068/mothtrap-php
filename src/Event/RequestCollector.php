@@ -2,11 +2,11 @@
 
 declare(strict_types=1);
 
-namespace Rustybar\Event;
+namespace Mothtrap\Event;
 
-use Rustybar\Options;
-use Rustybar\Scrubber;
-use Rustybar\Serializer;
+use Mothtrap\Options;
+use Mothtrap\Scrubber;
+use Mothtrap\Serializer;
 
 /**
  * Reads the request data of a plain PHP web request from $_SERVER, $_GET and

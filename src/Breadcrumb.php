@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Rustybar;
+namespace Mothtrap;
 
 /**
  * Builds a breadcrumb in the shape of PROTOCOL.md, section 10.

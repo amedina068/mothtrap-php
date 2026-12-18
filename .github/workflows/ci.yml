@@ -45,8 +45,8 @@ jobs:
           coverage: none
 
       # The tests validate each batch against the schema of the pinned
-      # rustybar-protocol tag, and send batches to its reference server.
-      - name: Get the pinned rustybar-protocol tag
+      # mothtrap-protocol tag, and send batches to its reference server.
+      - name: Get the pinned mothtrap-protocol tag
         run: scripts/fetch-protocol.sh
 
       - name: Install the dependencies

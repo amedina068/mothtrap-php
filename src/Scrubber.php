@@ -2,11 +2,11 @@
 
 declare(strict_types=1);
 
-namespace Rustybar;
+namespace Mothtrap;
 
 /**
  * Removes secrets before the event leaves the app. The key rules are the
- * default PII rules of the rustybar server (docs/event-model.md, "PII
+ * default PII rules of the Mothtrap server (docs/event-model.md, "PII
  * rules"), so the SDK and the server agree:
  *
  * - The value of a sensitive key becomes [Filtered]. The key stays.
@@ -54,8 +54,8 @@ final class Scrubber
     public const VALUE_PATTERNS = [
         // The password in the user info of a URL: scheme://user:password@host.
         '~\b([a-z][a-z0-9+.\-]*://[^\s/:@]*):[^\s/@]+@~i' => '$1:' . self::FILTERED . '@',
-        // A rustybar key.
-        '~\brb[sp]_[0-9a-f]{32}\b~' => self::FILTERED,
+        // A Mothtrap key: mts_ and mtp_, or rbs_ and rbp_ from before the rename.
+        '~\b(?:mt|rb)[sp]_[0-9a-f]{32}\b~' => self::FILTERED,
         // A JSON Web Token: two base64url parts that start with {" and a signature.
         '~\beyJ[A-Za-z0-9_\-]+\.eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]*~' => self::FILTERED,
         // A bearer token of 8 or more characters with a digit or a symbol.
@@ -313,7 +313,7 @@ final class Scrubber
 
     private function scrubValues(string $text): string
     {
-        if (strpbrk($text, '@=:$') === false && stripos($text, 'eyJ') === false && stripos($text, 'rb') === false && stripos($text, 'bearer') === false) {
+        if (strpbrk($text, '@=:$') === false && stripos($text, 'eyJ') === false && stripos($text, 'rb') === false && stripos($text, 'mt') === false && stripos($text, 'bearer') === false) {
             return $text;
         }
         foreach (self::VALUE_PATTERNS as $pattern => $replacement) {

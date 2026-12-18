@@ -2,18 +2,18 @@
 
 declare(strict_types=1);
 
-namespace Rustybar;
+namespace Mothtrap;
 
 use Closure;
-use Rustybar\Event\EventArray;
-use Rustybar\Event\EventFactory;
-use Rustybar\Event\RequestCollector;
-use Rustybar\Transport\HttpTransport;
-use Rustybar\Transport\MemoryStateStore;
-use Rustybar\Transport\NullTransport;
-use Rustybar\Transport\SendResult;
-use Rustybar\Transport\SendState;
-use Rustybar\Transport\TransportInterface;
+use Mothtrap\Event\EventArray;
+use Mothtrap\Event\EventFactory;
+use Mothtrap\Event\RequestCollector;
+use Mothtrap\Transport\HttpTransport;
+use Mothtrap\Transport\MemoryStateStore;
+use Mothtrap\Transport\NullTransport;
+use Mothtrap\Transport\SendResult;
+use Mothtrap\Transport\SendState;
+use Mothtrap\Transport\TransportInterface;
 use Throwable;
 use WeakMap;
 
@@ -75,6 +75,9 @@ final class Client
     public function __construct(public readonly Options $options)
     {
         $this->logger = new SdkLogger($options->logger);
+        foreach ($options->deprecatedEnv as $name) {
+            $this->logger->error($name . ' is deprecated. Rename it to MOTHTRAP_' . substr($name, strlen('RUSTYBAR_')) . '.');
+        }
         // Two apps that share one cache must not share the state (audit P11).
         $namespace = $options->url !== null && $options->key !== null ? sha1($options->url . '|' . $options->key) : '';
         $this->state = new SendState($options->stateStore ?? new MemoryStateStore(), $namespace);
@@ -778,7 +781,7 @@ final class Client
             static fn(array $event): array => EventArray::mapKey($event, 'breadcrumbs', static fn(array $crumbs): array => array_slice($crumbs, -10)),
             static function (array $event): array {
                 if (isset($event['extra'])) {
-                    $event['extra'] = ['_rustybar' => 'The SDK removed extra because the event was larger than 1 MiB.'];
+                    $event['extra'] = ['_mothtrap' => 'The SDK removed extra because the event was larger than 1 MiB.'];
                 }
 
                 return $event;
@@ -841,7 +844,7 @@ final class Client
             return new NullTransport();
         }
         if ($this->options->url === null || $this->options->key === null) {
-            $this->logger->error('The SDK has no URL or no key, so it sends nothing. Set RUSTYBAR_URL and RUSTYBAR_KEY.');
+            $this->logger->error('The SDK has no URL or no key, so it sends nothing. Set MOTHTRAP_URL and MOTHTRAP_KEY.');
 
             return new NullTransport();
         }
@@ -851,10 +854,12 @@ final class Client
 
             return new NullTransport();
         }
-        if (! preg_match('/^rb[sp]_[0-9a-f]{32}$/', $this->options->key)) {
-            $this->logger->error('The key does not have the form rbs_ plus 32 hex characters. The server will refuse it.');
-        } elseif (str_starts_with($this->options->key, 'rbp_')) {
-            $this->logger->error('The key is a browser key (rbp_). A PHP app must use the server key (rbs_).');
+        // mts_ and mtp_ are the key prefixes. rbs_ and rbp_ are the prefixes of
+        // keys from before the rename, and the server still accepts them.
+        if (! preg_match('/^(?:mt|rb)[sp]_[0-9a-f]{32}$/', $this->options->key)) {
+            $this->logger->error('The key does not have the form mts_ plus 32 hex characters. The server will refuse it.');
+        } elseif (str_starts_with($this->options->key, 'mtp_') || str_starts_with($this->options->key, 'rbp_')) {
+            $this->logger->error('The key is a browser key (mtp_ or rbp_). A PHP app must use the server key (mts_ or rbs_).');
         }
 
         return new HttpTransport($this->options, $this->state, $this->logger, $this->options->httpClient);

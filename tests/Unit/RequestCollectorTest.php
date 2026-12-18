@@ -2,11 +2,11 @@
 
 declare(strict_types=1);
 
-namespace Rustybar\Tests\Unit;
+namespace Mothtrap\Tests\Unit;
 
+use Mothtrap\Event\RequestCollector;
+use Mothtrap\Options;
 use PHPUnit\Framework\TestCase;
-use Rustybar\Event\RequestCollector;
-use Rustybar\Options;
 
 final class RequestCollectorTest extends TestCase
 {

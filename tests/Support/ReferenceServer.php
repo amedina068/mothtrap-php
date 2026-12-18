@@ -2,21 +2,24 @@
 
 declare(strict_types=1);
 
-namespace Rustybar\Tests\Support;
+namespace Mothtrap\Tests\Support;
 
 use PHPUnit\Framework\Assert;
 
 /**
- * Starts the reference ingest server of the pinned rustybar-protocol tag in a
+ * Starts the reference ingest server of the pinned mothtrap-protocol tag in a
  * Node process. scripts/fetch-protocol.sh gets that tag.
  */
 final class ReferenceServer
 {
-    public const SERVER_KEY = 'rbs_0123456789abcdef0123456789abcdef';
+    public const SERVER_KEY = 'mts_0123456789abcdef0123456789abcdef';
 
-    public const BROWSER_KEY = 'rbp_fedcba9876543210fedcba9876543210';
+    public const BROWSER_KEY = 'mtp_fedcba9876543210fedcba9876543210';
 
-    public const DISABLED_SERVER_KEY = 'rbs_dddddddddddddddddddddddddddddddd';
+    public const DISABLED_SERVER_KEY = 'mts_dddddddddddddddddddddddddddddddd';
+
+    /** A server key from before the rename, with the prefix rbs_. */
+    public const LEGACY_SERVER_KEY = 'rbs_0123456789abcdef0123456789abcdef';
 
     /** @var resource|null */
     private static $process = null;
@@ -27,14 +30,14 @@ final class ReferenceServer
     private static ?string $url = null;
 
     /**
-     * The checkout of rustybar-protocol: RUSTYBAR_PROTOCOL_DIR, else
-     * .rustybar-protocol/ in the root of this repo.
+     * The checkout of mothtrap-protocol: MOTHTRAP_PROTOCOL_DIR, else
+     * .mothtrap-protocol/ in the root of this repo.
      */
     public static function protocolDir(): string
     {
-        $dir = getenv('RUSTYBAR_PROTOCOL_DIR');
+        $dir = getenv('MOTHTRAP_PROTOCOL_DIR');
 
-        return is_string($dir) && $dir !== '' ? $dir : __DIR__ . '/../../.rustybar-protocol';
+        return is_string($dir) && $dir !== '' ? $dir : __DIR__ . '/../../.mothtrap-protocol';
     }
 
     public static function contractDir(): ?string
@@ -117,7 +120,7 @@ final class ReferenceServer
     }
 
     /** The control API of the reference server needs this header. */
-    private const CONTROL_HEADER = 'rustybar-control: 1';
+    private const CONTROL_HEADER = 'mothtrap-control: 1';
 
     /**
      * @return array<mixed>

@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Rustybar\Tests\Fixtures;
+namespace Mothtrap\Tests\Fixtures;
 
 use RuntimeException;
 

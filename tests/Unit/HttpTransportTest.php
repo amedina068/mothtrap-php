@@ -2,19 +2,19 @@
 
 declare(strict_types=1);
 
-namespace Rustybar\Tests\Unit;
+namespace Mothtrap\Tests\Unit;
 
+use Mothtrap\Http\HttpResponse;
+use Mothtrap\Http\NetworkException;
+use Mothtrap\Options;
+use Mothtrap\SdkLogger;
+use Mothtrap\Tests\Support\FakeHttpClient;
+use Mothtrap\Tests\Support\Schema;
+use Mothtrap\Transport\HttpTransport;
+use Mothtrap\Transport\MemoryStateStore;
+use Mothtrap\Transport\SendState;
+use Mothtrap\Uuid;
 use PHPUnit\Framework\TestCase;
-use Rustybar\Http\HttpResponse;
-use Rustybar\Http\NetworkException;
-use Rustybar\Options;
-use Rustybar\SdkLogger;
-use Rustybar\Tests\Support\FakeHttpClient;
-use Rustybar\Tests\Support\Schema;
-use Rustybar\Transport\HttpTransport;
-use Rustybar\Transport\MemoryStateStore;
-use Rustybar\Transport\SendState;
-use Rustybar\Uuid;
 
 final class HttpTransportTest extends TestCase
 {
@@ -64,7 +64,7 @@ final class HttpTransportTest extends TestCase
         return $items;
     }
 
-    private const SDK = ['name' => 'rustybar.php', 'version' => '0.1.0'];
+    private const SDK = ['name' => 'mothtrap.php', 'version' => '0.1.0'];
 
     public function test_it_sends_a_valid_batch_with_the_protocol_headers(): void
     {
@@ -78,8 +78,9 @@ final class HttpTransportTest extends TestCase
         self::assertSame('https://errors.example.com/api/ingest/v1/batch', $request['url']);
         self::assertSame('Bearer rbs_0123456789abcdef0123456789abcdef', $request['headers']['Authorization']);
         self::assertSame('application/json', $request['headers']['Content-Type']);
-        self::assertSame('1.0', $request['headers']['Rustybar-Protocol']);
-        self::assertSame('rustybar.php/0.1.0', $request['headers']['User-Agent']);
+        self::assertSame('1.1', $request['headers']['Mothtrap-Protocol']);
+        self::assertArrayNotHasKey('Rustybar-Protocol', $request['headers']);
+        self::assertSame('mothtrap.php/0.1.0', $request['headers']['User-Agent']);
         self::assertSame(2.0, $request['timeout']);
         self::assertSame(1.0, $request['connect_timeout']);
         Schema::assertValidBatch($request['batch']);
@@ -160,7 +161,7 @@ final class HttpTransportTest extends TestCase
     public function test_429_waits_for_retry_after_and_then_sends_again(): void
     {
         $transport = $this->transport();
-        $this->http->queue(FakeHttpClient::error(429, 'rate_limited', ['Retry-After' => '2', 'Rustybar-Rate-Limits' => '2::key:rate_limited']));
+        $this->http->queue(FakeHttpClient::error(429, 'rate_limited', ['Retry-After' => '2', 'Mothtrap-Rate-Limits' => '2::key:rate_limited']));
         $results = $transport->send(self::items(1), self::SDK);
 
         self::assertSame([2.0], $this->waits);
@@ -171,13 +172,37 @@ final class HttpTransportTest extends TestCase
     public function test_a_long_retry_after_drops_the_batch_and_blocks_new_items(): void
     {
         $transport = $this->transport();
-        $this->http->queue(FakeHttpClient::error(429, 'rate_limited', ['Retry-After' => '30', 'Rustybar-Rate-Limits' => '30::key:rate_limited']));
+        $this->http->queue(FakeHttpClient::error(429, 'rate_limited', ['Retry-After' => '30', 'Mothtrap-Rate-Limits' => '30::key:rate_limited']));
         $transport->send(self::items(1), self::SDK);
         $transport->send(self::items(2), self::SDK);
 
         self::assertCount(1, $this->http->requests);
         self::assertSame([], $this->waits);
         self::assertSame(['event' => 2], $this->state->dropped());
+    }
+
+    public function test_the_rate_limit_header_from_before_the_rename_still_blocks_new_items(): void
+    {
+        $transport = $this->transport();
+        $this->http->queue(FakeHttpClient::error(429, 'rate_limited', ['Retry-After' => '30', 'Rustybar-Rate-Limits' => '30:event:key:rate_limited']));
+        $transport->send(self::items(1), self::SDK);
+        $transport->send(self::items(2), self::SDK);
+
+        self::assertCount(1, $this->http->requests);
+        self::assertSame(['event' => 2], $this->state->dropped());
+    }
+
+    public function test_the_new_rate_limit_header_wins_over_the_old_one(): void
+    {
+        $transport = $this->transport();
+        $this->http->queue(new HttpResponse(202, [
+            'Mothtrap-Rate-Limits' => '60:event:key:rate_limited',
+            'Rustybar-Rate-Limits' => '60:log:key:rate_limited',
+        ], (string) json_encode(['items' => []])));
+        $transport->send(self::items(1), self::SDK);
+
+        self::assertTrue($this->state->isBlocked('event'));
+        self::assertFalse($this->state->isBlocked('log'));
     }
 
     public function test_retry_after_can_be_an_http_date(): void
@@ -193,7 +218,7 @@ final class HttpTransportTest extends TestCase
     public function test_an_unsupported_type_is_blocked_for_the_time_of_the_header(): void
     {
         $transport = $this->transport();
-        $this->http->queue(new HttpResponse(422, ['Rustybar-Rate-Limits' => '86400:event:server:unsupported'], (string) json_encode(['error' => ['code' => 'no_item_accepted'], 'items' => []])));
+        $this->http->queue(new HttpResponse(422, ['Mothtrap-Rate-Limits' => '86400:event:server:unsupported'], (string) json_encode(['error' => ['code' => 'no_item_accepted'], 'items' => []])));
         $transport->send(self::items(1), self::SDK);
         $transport->send(self::items(1), self::SDK);
 
@@ -283,7 +308,7 @@ final class HttpTransportTest extends TestCase
 
     public function test_a_state_store_that_fails_does_not_throw(): void
     {
-        $state = new SendState(new class implements \Rustybar\Transport\StateStoreInterface {
+        $state = new SendState(new class implements \Mothtrap\Transport\StateStoreInterface {
             public function get(string $key): mixed
             {
                 throw new \RuntimeException('cache down');

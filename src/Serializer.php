@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Rustybar;
+namespace Mothtrap;
 
 use BackedEnum;
 use Closure;

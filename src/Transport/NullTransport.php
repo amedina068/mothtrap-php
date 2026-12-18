@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Rustybar\Transport;
+namespace Mothtrap\Transport;
 
 /**
  * Sends nothing. The client uses it when the SDK has no URL or no key.

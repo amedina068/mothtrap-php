@@ -2,11 +2,11 @@
 
 declare(strict_types=1);
 
-namespace Rustybar\Tests\Unit;
+namespace Mothtrap\Tests\Unit;
 
+use Mothtrap\Scrubber;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
-use Rustybar\Scrubber;
 
 final class ScrubberTest extends TestCase
 {
@@ -103,7 +103,10 @@ final class ScrubberTest extends TestCase
         yield 'bearer token' => ['sent Authorization: Bearer abc.DEF-123_xyz', 'sent Authorization: Bearer [Filtered]'];
         yield 'bearer prose' => ['Bearer authentication failed', 'Bearer authentication failed'];
         yield 'jwt' => ['token eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl end', 'token [Filtered] end'];
-        yield 'rustybar key' => ['key rbs_0123456789abcdef0123456789abcdef used', 'key [Filtered] used'];
+        yield 'server key' => ['key mts_0123456789abcdef0123456789abcdef used', 'key [Filtered] used'];
+        yield 'browser key' => ['key mtp_0123456789abcdef0123456789abcdef used', 'key [Filtered] used'];
+        yield 'server key from before the rename' => ['key rbs_0123456789abcdef0123456789abcdef used', 'key [Filtered] used'];
+        yield 'browser key from before the rename' => ['key rbp_0123456789abcdef0123456789abcdef used', 'key [Filtered] used'];
         yield 'bcrypt hash' => ['values ($2y$10$abcdefghijklmnopqrstuv)', 'values ([Filtered])'];
         yield 'argon hash' => ['h=$argon2id$v=19$m=65536,t=4,p=1$c2FsdA$aGFzaA end', 'h=[Filtered] end'];
         yield 'key value' => ['connect failed: host=db password=hunter2 port=5432', 'connect failed: host=db password=[Filtered] port=5432'];

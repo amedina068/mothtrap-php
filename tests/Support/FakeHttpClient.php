@@ -2,11 +2,11 @@
 
 declare(strict_types=1);
 
-namespace Rustybar\Tests\Support;
+namespace Mothtrap\Tests\Support;
 
-use Rustybar\Http\HttpClientInterface;
-use Rustybar\Http\HttpResponse;
-use Rustybar\Http\NetworkException;
+use Mothtrap\Http\HttpClientInterface;
+use Mothtrap\Http\HttpResponse;
+use Mothtrap\Http\NetworkException;
 
 /**
  * Answers each request with the next queued answer. With no queued answer,
@@ -52,7 +52,7 @@ final class FakeHttpClient implements HttpClientInterface
     public static function accepted(array $items, array $headers = []): HttpResponse
     {
         return new HttpResponse(202, $headers, (string) json_encode([
-            'protocol' => '1.0',
+            'protocol' => '1.1',
             'project_id' => 7,
             'accepted' => count($items),
             'rejected' => 0,

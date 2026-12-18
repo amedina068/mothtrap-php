@@ -1,8 +1,8 @@
 {
-    "name": "rustybar/rustybar-php",
-    "description": "The PHP SDK of rustybar, a self-hosted error tracker. It sends errors and log messages with the rustybar ingest protocol v1.",
+    "name": "mothtrap/mothtrap-php",
+    "description": "The PHP SDK of Mothtrap, a self-hosted error tracker. It sends errors and log messages with the Mothtrap ingest protocol v1.",
     "type": "library",
-    "keywords": ["rustybar", "errors", "error-tracking", "exceptions", "logging", "monitoring", "sdk"],
+    "keywords": ["mothtrap", "errors", "error-tracking", "exceptions", "logging", "monitoring", "sdk"],
     "license": "MIT",
     "authors": [
         {
@@ -10,10 +10,10 @@
             "homepage": "https://amedina.me"
         }
     ],
-    "homepage": "https://github.com/amedina068/rustybar-php",
+    "homepage": "https://github.com/amedina068/mothtrap-php",
     "support": {
-        "issues": "https://github.com/amedina068/rustybar-php/issues",
-        "source": "https://github.com/amedina068/rustybar-php"
+        "issues": "https://github.com/amedina068/mothtrap-php/issues",
+        "source": "https://github.com/amedina068/mothtrap-php"
     },
     "require": {
         "php": "^8.2",
@@ -33,12 +33,12 @@
     },
     "autoload": {
         "psr-4": {
-            "Rustybar\\": "src/"
+            "Mothtrap\\": "src/"
         }
     },
     "autoload-dev": {
         "psr-4": {
-            "Rustybar\\Tests\\": "tests/"
+            "Mothtrap\\Tests\\": "tests/"
         }
     },
     "scripts": {
@@ -49,7 +49,7 @@
     },
     "extra": {
         "branch-alias": {
-            "dev-main": "0.1.x-dev"
+            "dev-main": "0.2.x-dev"
         }
     },
     "config": {

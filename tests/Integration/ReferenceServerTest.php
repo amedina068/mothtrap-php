@@ -2,19 +2,19 @@
 
 declare(strict_types=1);
 
-namespace Rustybar\Tests\Integration;
+namespace Mothtrap\Tests\Integration;
 
+use Mothtrap\Client;
+use Mothtrap\Http\CurlClient;
+use Mothtrap\Http\HttpClientInterface;
+use Mothtrap\Http\StreamClient;
+use Mothtrap\Level;
+use Mothtrap\Options;
+use Mothtrap\Scope;
+use Mothtrap\Tests\Fixtures\Thrower;
+use Mothtrap\Tests\Support\ReferenceServer;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
-use Rustybar\Client;
-use Rustybar\Http\CurlClient;
-use Rustybar\Http\HttpClientInterface;
-use Rustybar\Http\StreamClient;
-use Rustybar\Level;
-use Rustybar\Options;
-use Rustybar\Scope;
-use Rustybar\Tests\Fixtures\Thrower;
-use Rustybar\Tests\Support\ReferenceServer;
 
 /**
  * Sends real batches to the reference server of contract/server. The server
@@ -75,7 +75,18 @@ final class ReferenceServerTest extends TestCase
         self::assertSame(1, $results[0]->projectId);
         $events = ReferenceServer::events();
         self::assertCount(2, $events);
-        self::assertSame('rustybar.php', $events[0]['sdk']['name']);
+        self::assertSame('mothtrap.php', $events[0]['sdk']['name']);
+    }
+
+    #[DataProvider('httpClients')]
+    public function test_a_server_key_from_before_the_rename_is_accepted(HttpClientInterface $http): void
+    {
+        $client = $this->client($http, ['key' => ReferenceServer::LEGACY_SERVER_KEY]);
+        $client->captureMessage('Old key');
+        $results = $client->flush();
+
+        self::assertSame(202, $results[0]->status, (string) $results[0]->message);
+        self::assertCount(1, ReferenceServer::events());
     }
 
     #[DataProvider('httpClients')]

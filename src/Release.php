@@ -2,11 +2,12 @@
 
 declare(strict_types=1);
 
-namespace Rustybar;
+namespace Mothtrap;
 
 /**
- * Finds the release of the app: RUSTYBAR_RELEASE, else the commit of
- * .git/HEAD. It reads the git files and runs no shell command.
+ * Finds the release of the app: MOTHTRAP_RELEASE, else the old name
+ * RUSTYBAR_RELEASE, else the commit of .git/HEAD. It reads the git files
+ * and runs no shell command.
  */
 final class Release
 {
@@ -14,15 +15,31 @@ final class Release
 
     public static function detect(?string $projectRoot = null): ?string
     {
-        $fromEnv = getenv('RUSTYBAR_RELEASE');
-        if (is_string($fromEnv) && trim($fromEnv) !== '') {
-            return trim($fromEnv);
+        $fromEnv = self::env('MOTHTRAP_RELEASE') ?? self::env('RUSTYBAR_RELEASE');
+        if ($fromEnv !== null) {
+            return $fromEnv;
         }
         if ($projectRoot === null) {
             return null;
         }
 
         return self::fromGit($projectRoot);
+    }
+
+    /**
+     * True when the release comes from the old name RUSTYBAR_RELEASE, because
+     * MOTHTRAP_RELEASE is not set.
+     */
+    public static function usesDeprecatedEnv(): bool
+    {
+        return self::env('MOTHTRAP_RELEASE') === null && self::env('RUSTYBAR_RELEASE') !== null;
+    }
+
+    private static function env(string $name): ?string
+    {
+        $value = getenv($name);
+
+        return is_string($value) && trim($value) !== '' ? trim($value) : null;
     }
 
     /**

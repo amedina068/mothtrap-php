@@ -2,18 +2,18 @@
 
 declare(strict_types=1);
 
-namespace Rustybar\Tests\Unit;
+namespace Mothtrap\Tests\Unit;
 
 use LogicException;
+use Mothtrap\Client;
+use Mothtrap\Level;
+use Mothtrap\Options;
+use Mothtrap\Scope;
+use Mothtrap\Tests\Fixtures\Thrower;
+use Mothtrap\Tests\Support\Schema;
+use Mothtrap\Transport\MemoryTransport;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
-use Rustybar\Client;
-use Rustybar\Level;
-use Rustybar\Options;
-use Rustybar\Scope;
-use Rustybar\Tests\Fixtures\Thrower;
-use Rustybar\Tests\Support\Schema;
-use Rustybar\Transport\MemoryTransport;
 use Throwable;
 
 final class ClientTest extends TestCase
@@ -67,7 +67,7 @@ final class ClientTest extends TestCase
         $batch = $this->transport->batches[0];
         Schema::assertValidBatch($batch);
         self::assertSame($id, $batch['items'][0]['id']);
-        self::assertSame('rustybar.php', $batch['sdk']['name']);
+        self::assertSame('mothtrap.php', $batch['sdk']['name']);
 
         $event = $batch['items'][0]['data'];
         self::assertSame('error', $event['level']);
@@ -375,13 +375,13 @@ final class ClientTest extends TestCase
 
     public function test_the_sdk_object_names_the_integrations(): void
     {
-        $client = $this->client(['sdk' => ['name' => 'rustybar.php.laravel', 'version' => '0.1.0']]);
+        $client = $this->client(['sdk' => ['name' => 'mothtrap.php.laravel', 'version' => '0.1.0']]);
         $client->addIntegration('log_channel');
         $client->captureMessage('x');
         $client->flush();
         $sdk = $this->transport->batches[0]['sdk'];
 
-        self::assertSame('rustybar.php.laravel', $sdk['name']);
+        self::assertSame('mothtrap.php.laravel', $sdk['name']);
         self::assertSame(['log_channel'], $sdk['integrations']);
     }
 

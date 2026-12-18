@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 require __DIR__ . '/../../../vendor/autoload.php';
 
-Rustybar\Rustybar::init([
+Mothtrap\Mothtrap::init([
     'release' => 'scripts@1.0.0',
     'mode' => 'request',
 ]);

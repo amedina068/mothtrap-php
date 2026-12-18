@@ -7,8 +7,8 @@ declare(strict_types=1);
 require __DIR__ . '/../../../vendor/autoload.php';
 
 $scenario = (string) getenv('CONTRACT_SCENARIO');
-Rustybar\Rustybar::init([
-    'key' => getenv('RUSTYBAR_SERVER_KEY'),
+Mothtrap\Mothtrap::init([
+    'key' => getenv('MOTHTRAP_SERVER_KEY'),
     'request_body' => $scenario === 'pii_server_scrub' ? 'always' : 'never',
 ]);
 

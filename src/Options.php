@@ -2,15 +2,15 @@
 
 declare(strict_types=1);
 
-namespace Rustybar;
+namespace Mothtrap;
 
 use Closure;
 use Composer\Autoload\ClassLoader;
 use InvalidArgumentException;
+use Mothtrap\Http\HttpClientInterface;
+use Mothtrap\Transport\StateStoreInterface;
+use Mothtrap\Transport\TransportInterface;
 use ReflectionClass;
-use Rustybar\Http\HttpClientInterface;
-use Rustybar\Transport\StateStoreInterface;
-use Rustybar\Transport\TransportInterface;
 
 /**
  * The options of the SDK. README.md lists each option.
@@ -121,6 +121,14 @@ final class Options implements \JsonSerializable
     public readonly array $sdk;
 
     /**
+     * The old RUSTYBAR_* env names that the options read, because the
+     * MOTHTRAP_* name was not set. The client logs one warning for each.
+     *
+     * @var list<string>
+     */
+    public readonly array $deprecatedEnv;
+
+    /**
      * @param  array<string, mixed>  $options
      */
     public function __construct(#[\SensitiveParameter] array $options = [])
@@ -137,17 +145,24 @@ final class Options implements \JsonSerializable
         ];
         $unknown = array_diff(array_keys($options), $known);
         if ($unknown !== []) {
-            throw new InvalidArgumentException('Unknown rustybar options: ' . implode(', ', $unknown) . '.');
+            throw new InvalidArgumentException('Unknown Mothtrap options: ' . implode(', ', $unknown) . '.');
         }
 
-        $this->url = self::optionalString($options, 'url', self::env('RUSTYBAR_URL'));
-        $this->key = self::optionalString($options, 'key', self::env('RUSTYBAR_KEY'));
+        $deprecated = [];
+        $this->url = self::optionalString($options, 'url', self::fromEnv($options, 'url', 'URL', $deprecated));
+        $this->key = self::optionalString($options, 'key', self::fromEnv($options, 'key', 'KEY', $deprecated));
         $this->enabled = self::bool($options, 'enabled', true);
-        $this->environment = self::optionalString($options, 'environment', self::env('RUSTYBAR_ENVIRONMENT')) ?? 'production';
+        $this->environment = self::optionalString($options, 'environment', self::fromEnv($options, 'environment', 'ENVIRONMENT', $deprecated)) ?? 'production';
         $this->projectRoot = self::optionalString($options, 'project_root', self::guessProjectRoot());
-        $this->release = array_key_exists('release', $options)
-            ? self::optionalString($options, 'release', null)
-            : Release::detect($this->projectRoot);
+        if (array_key_exists('release', $options)) {
+            $this->release = self::optionalString($options, 'release', null);
+        } else {
+            $this->release = Release::detect($this->projectRoot);
+            if (Release::usesDeprecatedEnv()) {
+                $deprecated[] = 'RUSTYBAR_RELEASE';
+            }
+        }
+        $this->deprecatedEnv = $deprecated;
         $this->dist = self::optionalString($options, 'dist', null);
         $hostname = gethostname();
         $this->serverName = self::optionalString($options, 'server_name', $hostname === false ? null : $hostname);
@@ -234,10 +249,10 @@ final class Options implements \JsonSerializable
     {
         $parts = parse_url($url);
         if (! is_array($parts) || ! isset($parts['scheme'], $parts['host'])) {
-            return 'The URL is not valid. Set RUSTYBAR_URL to the base URL of the server, for example https://errors.example.com.';
+            return 'The URL is not valid. Set MOTHTRAP_URL to the base URL of the server, for example https://errors.example.com.';
         }
         if (isset($parts['user']) || isset($parts['pass'])) {
-            return 'The URL has user info. Remove the user name and the password from RUSTYBAR_URL.';
+            return 'The URL has user info. Remove the user name and the password from MOTHTRAP_URL.';
         }
         $scheme = strtolower($parts['scheme']);
         if ($scheme === 'https') {
@@ -365,6 +380,30 @@ final class Options implements \JsonSerializable
             'strtolower',
             [...self::DEFAULT_HEADERS, ...$this->requestHeaders],
         )));
+    }
+
+    /**
+     * Reads MOTHTRAP_<name>, else the old name RUSTYBAR_<name>, when the
+     * option is not set. A read of the old name goes into $deprecated.
+     *
+     * @param  array<string, mixed>  $options
+     * @param  list<string>  $deprecated
+     */
+    private static function fromEnv(array $options, string $option, string $name, array &$deprecated): ?string
+    {
+        if (array_key_exists($option, $options)) {
+            return null;
+        }
+        $value = self::env('MOTHTRAP_' . $name);
+        if ($value !== null) {
+            return $value;
+        }
+        $value = self::env('RUSTYBAR_' . $name);
+        if ($value !== null) {
+            $deprecated[] = 'RUSTYBAR_' . $name;
+        }
+
+        return $value;
     }
 
     private static function env(string $name): ?string
@@ -516,7 +555,7 @@ final class Options implements \JsonSerializable
             'name' => Version::SDK_NAME,
             'version' => Version::SDK_VERSION,
             'integrations' => [],
-            'packages' => [['name' => 'composer:rustybar/rustybar-php', 'version' => Version::SDK_VERSION]],
+            'packages' => [['name' => 'composer:mothtrap/mothtrap-php', 'version' => Version::SDK_VERSION]],
         ];
         if (! is_array($value)) {
             return $sdk;

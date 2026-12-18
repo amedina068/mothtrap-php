@@ -2,22 +2,22 @@
 
 declare(strict_types=1);
 
-namespace Rustybar\Tests\Unit;
+namespace Mothtrap\Tests\Unit;
 
+use Mothtrap\Client;
+use Mothtrap\Http\HttpResponse;
+use Mothtrap\Options;
+use Mothtrap\Release;
+use Mothtrap\SdkLogger;
+use Mothtrap\Serializer;
+use Mothtrap\Tests\Fixtures\CountingCollection;
+use Mothtrap\Tests\Support\FakeHttpClient;
+use Mothtrap\Transport\HttpTransport;
+use Mothtrap\Transport\MemoryStateStore;
+use Mothtrap\Transport\MemoryTransport;
+use Mothtrap\Transport\SendState;
+use Mothtrap\Uuid;
 use PHPUnit\Framework\TestCase;
-use Rustybar\Client;
-use Rustybar\Http\HttpResponse;
-use Rustybar\Options;
-use Rustybar\Release;
-use Rustybar\SdkLogger;
-use Rustybar\Serializer;
-use Rustybar\Tests\Fixtures\CountingCollection;
-use Rustybar\Tests\Support\FakeHttpClient;
-use Rustybar\Transport\HttpTransport;
-use Rustybar\Transport\MemoryStateStore;
-use Rustybar\Transport\MemoryTransport;
-use Rustybar\Transport\SendState;
-use Rustybar\Uuid;
 
 /**
  * The repro cases of the security audit of 2026-12-16: P8 to P13 and P17.
@@ -54,7 +54,7 @@ final class HardeningTest extends TestCase
 
     private function tempDir(): string
     {
-        $dir = sys_get_temp_dir() . '/rustybar-hardening-' . bin2hex(random_bytes(4));
+        $dir = sys_get_temp_dir() . '/mothtrap-hardening-' . bin2hex(random_bytes(4));
         mkdir($dir, 0777, true);
         $this->cleanup[] = $dir;
 
@@ -151,7 +151,7 @@ final class HardeningTest extends TestCase
 
         self::assertSame(300.0, HttpTransport::retryAfter('999999999'));
         self::assertTrue($state->isBlocked('event'));
-        $limits = $store->get('rustybar.limits');
+        $limits = $store->get('mothtrap.limits');
         self::assertIsArray($limits);
         foreach ($limits as $until) {
             self::assertLessThanOrEqual(microtime(true) + 300, $until);
@@ -189,7 +189,7 @@ final class HardeningTest extends TestCase
             $waits[] = $seconds;
         });
 
-        $transport->send([['type' => 'event', 'id' => Uuid::v4(), 'data' => ['timestamp' => '2026-12-16T10:00:00.000Z', 'level' => 'error', 'platform' => 'php']]], ['name' => 'rustybar.php', 'version' => '0.1.0']);
+        $transport->send([['type' => 'event', 'id' => Uuid::v4(), 'data' => ['timestamp' => '2026-12-16T10:00:00.000Z', 'level' => 'error', 'platform' => 'php']]], ['name' => 'mothtrap.php', 'version' => '0.1.0']);
 
         self::assertSame([10.0], $waits);
         self::assertCount(2, $http->requests);

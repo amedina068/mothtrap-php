@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Rustybar\Transport;
+namespace Mothtrap\Transport;
 
 /**
  * Keeps the send state (the turn-off state and the rate limits). The default
