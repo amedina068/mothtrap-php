@@ -79,33 +79,19 @@ final class Schema
     }
 
     /**
-     * Validates a batch with deploy items. The pinned schema validates it when
-     * it has the deploy rules of protocol 1.2. Else the copy of these rules in
-     * tests/Fixtures/deploy-1.2.schema.json validates it.
+     * Validates a batch with deploy items against the pinned schema. The pinned
+     * tag has protocol 1.2, so the schema has the deploy rules.
      *
      * @param  array<string, mixed>  $batch
      */
     public static function assertValidDeployBatch(array $batch): void
     {
         $pinned = json_decode((string) file_get_contents(self::path()), true);
-        if (is_array($pinned) && is_array($pinned['$defs'] ?? null) && isset($pinned['$defs']['deploy'])) {
-            self::assertValidBatch($batch);
-
-            return;
-        }
-        $path = __DIR__ . '/../Fixtures/deploy-1.2.schema.json';
-        $schema = json_decode((string) file_get_contents($path), true);
-        $id = is_array($schema) && is_string($schema['$id'] ?? null) ? $schema['$id'] : '';
-        $validator = new Validator();
-        $validator->resolver()?->registerFile($id, $path);
-        $validator->setMaxErrors(5);
-        $json = (string) json_encode($batch, JSON_UNESCAPED_SLASHES);
-        $result = $validator->validate(json_decode($json), $id);
-        if (! $result->isValid()) {
-            $errors = (new ErrorFormatter())->format($result->error());
-            Assert::fail('The batch does not match the deploy schema: ' . json_encode($errors, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n" . $json);
-        }
-        Assert::assertTrue(true);
+        Assert::assertTrue(
+            is_array($pinned) && is_array($pinned['$defs'] ?? null) && isset($pinned['$defs']['deploy']),
+            'The pinned schema has no deploy item. Set .protocol-ref to a tag of protocol 1.2 or later.',
+        );
+        self::assertValidBatch($batch);
     }
 
     /**

@@ -4,6 +4,10 @@ All notable changes to `mothtrap/mothtrap-php` (formerly `rustybar/rustybar-php`
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-18
+
+This release adds deploys (protocol 1.2). A deploy needs Mothtrap server v0.6.0 or later. The events do not change, so the SDK keeps working with server v0.4.0 and later.
+
 ### Added
 
 - `Client::deploy(Deploy $deploy): DeployResult` and `Mothtrap::deploy()` send a `deploy` item of protocol 1.2. The send is synchronous, in its own request. The result says if the server accepted the deploy, or gives the cause in one line. The README section "Send a deploy" gives the steps.
@@ -16,8 +20,8 @@ All notable changes to `mothtrap/mothtrap-php` (formerly `rustybar/rustybar-php`
 - The SDK speaks protocol 1.2. It sends the header `Mothtrap-Protocol: 1.2`. The events do not change, so a server of protocol 1.1 or 1.0 accepts them.
 - The SDK refuses a deploy with a browser key (`mtp_` or `rbp_`) before it sends a request. A server older than v0.6.0 answers `unsupported_item_type` for a deploy. The result then says that deploys need Mothtrap server v0.6.0 or later.
 - `Release::fromGit()` uses `GitInfo`. The release stays the short SHA of 7 characters.
-- Tests: the deploy tests validate each batch against `tests/Fixtures/deploy-1.2.schema.json`, a copy of the deploy rules of protocol 1.2. The pinned tag `protocol-v1.1.1` has no deploy item.
-- Tests: the contract suite uses the `mothtrap-protocol` tag `protocol-v1.1.1` (`.protocol-ref`). Before, it used `protocol-v1.1.0`. The tag fixes a browser scenario. The SDK code does not change.
+- Tests: the contract suite and the schema tests use the `mothtrap-protocol` tag `protocol-v1.2.0` (`.protocol-ref`). Before, they used `protocol-v1.1.0`. The deploy tests validate each batch against the schema of the tag, and the copy `tests/Fixtures/deploy-1.2.schema.json` is removed.
+- The branch alias of `main` is `0.3.x-dev`.
 
 ## [0.2.0] - 2026-12-17
 

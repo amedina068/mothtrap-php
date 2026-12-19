@@ -8,7 +8,7 @@ This package has no framework code. For a Laravel app, install [`mothtrap/mothtr
 
 | SDK | Protocol | Oldest mothtrap | PHP |
 |---|---|---|---|
-| Unreleased (`main`) | 1.2 | v0.4.0 for events, v0.6.0 for deploys | 8.2, 8.3, 8.4, 8.5 |
+| 0.3.x | 1.2 | v0.4.0 for events, v0.6.0 for deploys | 8.2, 8.3, 8.4, 8.5 |
 | 0.2.x | 1.1 | v0.4.0 | 8.2, 8.3, 8.4, 8.5 |
 | 0.1.x | 1.0 | v0.4.0 | 8.2, 8.3, 8.4, 8.5 |
 
@@ -321,8 +321,6 @@ scripts/fetch-protocol.sh
 | Contract suite | `node .mothtrap-protocol/contract/runner/run.mjs --root .` |
 
 The contract suite runs the `php-plain` driver of `contract/drivers/` against the scenarios of the pinned protocol tag. To test against a local checkout of mothtrap-protocol, set `MOTHTRAP_PROTOCOL_DIR` to its folder for the tests, and run its runner with `--root .`.
-
-The pinned tag has protocol 1.1, so it has no deploy item. Until `.protocol-ref` names a tag of protocol 1.2, the deploy tests validate the batches against `tests/Fixtures/deploy-1.2.schema.json`. That file is a copy of the deploy rules of protocol 1.2. The reference server test of a deploy runs only with a checkout of protocol 1.2 in `MOTHTRAP_PROTOCOL_DIR`.
 
 [`docs/RELEASING.md`](docs/RELEASING.md) describes the release to Packagist.
 
