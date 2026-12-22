@@ -153,7 +153,7 @@ final class DeployTest extends TestCase
         self::assertSame('deploy', $batch['items'][0]['type']);
         self::assertSame($result->id, $batch['items'][0]['id']);
         self::assertSame(['sha' => self::SHA, 'repository' => 'acme/shop'], $batch['items'][0]['data']['commit']);
-        self::assertSame('1.2', $this->http->requests[0]['headers']['Mothtrap-Protocol']);
+        self::assertSame('1.3', $this->http->requests[0]['headers']['Mothtrap-Protocol']);
         self::assertSame(0, $client->pending());
     }
 

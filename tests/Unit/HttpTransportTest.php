@@ -78,7 +78,7 @@ final class HttpTransportTest extends TestCase
         self::assertSame('https://errors.example.com/api/ingest/v1/batch', $request['url']);
         self::assertSame('Bearer rbs_0123456789abcdef0123456789abcdef', $request['headers']['Authorization']);
         self::assertSame('application/json', $request['headers']['Content-Type']);
-        self::assertSame('1.2', $request['headers']['Mothtrap-Protocol']);
+        self::assertSame('1.3', $request['headers']['Mothtrap-Protocol']);
         self::assertArrayNotHasKey('Rustybar-Protocol', $request['headers']);
         self::assertSame('mothtrap.php/0.1.0', $request['headers']['User-Agent']);
         self::assertSame(2.0, $request['timeout']);

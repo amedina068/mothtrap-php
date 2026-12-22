@@ -10,5 +10,5 @@ final class Version
 
     public const SDK_VERSION = '0.3.0';
 
-    public const PROTOCOL = '1.2';
+    public const PROTOCOL = '1.3';
 }

@@ -34,6 +34,12 @@ final class EventFactory
     }
 
     /**
+     * Builds the list of exceptions with the rules of protocol 1.3 (PROTOCOL.md,
+     * section 10, "Linked exceptions and exception groups"). The caught
+     * exception is first. Each getPrevious() exception follows it, with the
+     * source "previous" and the position of its parent. PHP has no exception
+     * groups, so the tree is a chain.
+     *
      * @param  array{type: string, handled?: bool, synthetic?: bool, data?: array<string, mixed>}  $mechanism
      * @return array<string, mixed>
      */
@@ -47,20 +53,31 @@ final class EventFactory
                 break;
             }
             $seen[$id] = true;
+            $position = count($exceptions);
             $exception = [
                 'type' => $current::class,
                 'message' => Serializer::cut($current->getMessage(), 8192),
                 'frames' => $this->stacktrace->fromThrowable($current),
             ];
-            if ($current === $throwable) {
+            if ($position === 0) {
                 $exception['mechanism'] = $mechanism;
             } else {
-                $exception['mechanism'] = ['type' => 'chained', 'handled' => $mechanism['handled'] ?? true];
+                $exception['mechanism'] = [
+                    'type' => 'chained',
+                    'handled' => $mechanism['handled'] ?? true,
+                    'source' => 'previous',
+                    'exception_id' => $position,
+                    'parent_id' => $position - 1,
+                ];
             }
             if ($exception['message'] === '') {
                 unset($exception['message']);
             }
             $exceptions[] = $exception;
+        }
+        // With one exception, the event has no ids (protocol 1.3).
+        if (count($exceptions) > 1) {
+            $exceptions[0]['mechanism']['exception_id'] = 0;
         }
 
         return $this->base($level) + ['exceptions' => $exceptions];

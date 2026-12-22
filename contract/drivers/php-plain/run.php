@@ -113,6 +113,18 @@ $scenarios = [
         $client->captureException(new LogicException('outer', 0, new RuntimeException('inner')));
         $client->flush();
     },
+    'exception_chain_source' => static function () use (&$output): void {
+        $client = client();
+        $client->captureException(new LogicException('chain_source one', 0, new RuntimeException('chain_source one cause')));
+        $client->captureException(new LogicException('chain_source two', 0, new RuntimeException('chain_source two middle', 0, new InvalidArgumentException('chain_source two root'))));
+        $client->captureException(new RuntimeException('chain_source alone'));
+        $client->flush();
+        $output['expect'] = ['chains' => [
+            ['message' => 'chain_source one', 'sources' => ['previous']],
+            ['message' => 'chain_source two', 'sources' => ['previous', 'previous']],
+            ['message' => 'chain_source alone', 'sources' => []],
+        ]];
+    },
     'message_template' => static function (): void {
         $client = client();
         $client->captureMessage('Order {order} failed', Level::Error, ['order' => 42]);

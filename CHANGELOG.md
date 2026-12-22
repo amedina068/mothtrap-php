@@ -4,6 +4,17 @@ All notable changes to `mothtrap/mothtrap-php` (formerly `rustybar/rustybar-php`
 
 ## [Unreleased]
 
+### Added
+
+- Protocol 1.3: the list of exceptions is a tree with ids (`PROTOCOL.md`, section 10, "Linked exceptions and exception groups"). The caught exception has `mechanism.exception_id` 0. Each `getPrevious()` exception has the mechanism `type` `chained`, the `source` `previous`, its position as `exception_id` and the position of its parent as `parent_id`.
+- The `php-plain` driver declares the capability `exception_source` and runs the scenario `exception_chain_source`.
+
+### Changed
+
+- The SDK speaks protocol 1.3. It sends the header `Mothtrap-Protocol: 1.3`. A server of protocol 1.2 or older drops the new mechanism fields and reads the list as a chain, as before.
+- An event with one exception has no `source`, no `exception_id` and no `parent_id`. The list keeps the first 10 exceptions and adds each exception one time, as before.
+- Tests: the contract suite and the schema tests use the `mothtrap-protocol` tag `protocol-v1.3.0` (`.protocol-ref`). Before, they used `protocol-v1.2.0`.
+
 ## [0.3.0] - 2026-12-18
 
 This release adds deploys (protocol 1.2). A deploy needs Mothtrap server v0.6.0 or later. The events do not change, so the SDK keeps working with server v0.4.0 and later.

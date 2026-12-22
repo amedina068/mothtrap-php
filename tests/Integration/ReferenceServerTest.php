@@ -79,6 +79,19 @@ final class ReferenceServerTest extends TestCase
         self::assertSame('mothtrap.php', $events[0]['sdk']['name']);
     }
 
+    public function test_a_chain_of_exceptions_is_accepted_in_strict_mode(): void
+    {
+        $client = $this->client(new CurlClient());
+        $client->captureException(new \LogicException('outer', 0, new \RuntimeException('inner')));
+        $results = $client->flush();
+
+        self::assertSame(202, $results[0]->status, (string) $results[0]->message);
+        $event = ReferenceServer::events()[0]['data'] ?? null;
+        self::assertIsArray($event);
+        self::assertSame(0, $event['exceptions'][0]['mechanism']['exception_id']);
+        self::assertSame(['type' => 'chained', 'handled' => true, 'source' => 'previous', 'exception_id' => 1, 'parent_id' => 0], $event['exceptions'][1]['mechanism']);
+    }
+
     #[DataProvider('httpClients')]
     public function test_a_server_key_from_before_the_rename_is_accepted(HttpClientInterface $http): void
     {

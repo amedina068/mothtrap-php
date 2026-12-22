@@ -80,7 +80,7 @@ final class Schema
 
     /**
      * Validates a batch with deploy items against the pinned schema. The pinned
-     * tag has protocol 1.2, so the schema has the deploy rules.
+     * tag has protocol 1.2 or later, so the schema has the deploy rules.
      *
      * @param  array<string, mixed>  $batch
      */
