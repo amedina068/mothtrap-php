@@ -4,6 +4,10 @@ All notable changes to `mothtrap/mothtrap-php` (formerly `rustybar/rustybar-php`
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-21
+
+This release speaks protocol 1.3. It sends the links between exceptions as a tree. The events keep working with Mothtrap server v0.4.0 and later. A server of protocol 1.3 (v0.9.0 and later) shows the source of each link.
+
 ### Added
 
 - Protocol 1.3: the list of exceptions is a tree with ids (`PROTOCOL.md`, section 10, "Linked exceptions and exception groups"). The caught exception has `mechanism.exception_id` 0. Each `getPrevious()` exception has the mechanism `type` `chained`, the `source` `previous`, its position as `exception_id` and the position of its parent as `parent_id`.
