@@ -4,7 +4,9 @@ All notable changes to `mothtrap/mothtrap-php` (formerly `rustybar/rustybar-php`
 
 ## [Unreleased]
 
-A Mothtrap server that is down or slow does not make the app slow. The SDK obeys the outage rules of the protocol tag `protocol-v1.3.2`. The README section "When Mothtrap is down" describes them. This work has breaking changes, so the next version is 0.5.0.
+## [0.5.0] - 2026-12-23
+
+A Mothtrap server that is down or slow does not make the app slow. The SDK obeys the outage rules of the protocol tag `protocol-v1.3.2`. The README section "When Mothtrap is down" describes them. This release has breaking changes. It speaks protocol 1.3, as 0.4.0.
 
 ### Breaking changes
 
