@@ -8,6 +8,7 @@ This package has no framework code. For a Laravel app, install [`mothtrap/mothtr
 
 | SDK | Protocol | Oldest mothtrap | PHP |
 |---|---|---|---|
+| 0.5.x | 1.3 | v0.4.0 for events, v0.6.0 for deploys | 8.2, 8.3, 8.4, 8.5 |
 | 0.4.x | 1.3 | v0.4.0 for events, v0.6.0 for deploys | 8.2, 8.3, 8.4, 8.5 |
 | 0.3.x | 1.2 | v0.4.0 for events, v0.6.0 for deploys | 8.2, 8.3, 8.4, 8.5 |
 | 0.2.x | 1.1 | v0.4.0 | 8.2, 8.3, 8.4, 8.5 |
