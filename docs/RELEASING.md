@@ -1,6 +1,6 @@
 # Releasing mothtrap-php
 
-Packagist reads this repo. A tag `vX.Y.Z` on `main` makes a new version. Nothing is on Packagist yet. The owner must do the one-time setup first.
+Packagist reads this repo. A tag `vX.Y.Z` on `main` makes a new version. The package is on Packagist. The one-time setup is done, and this page keeps its steps.
 
 ## One-time setup (the owner)
 

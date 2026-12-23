@@ -14,6 +14,7 @@ use Mothtrap\Options;
 use Mothtrap\Scope;
 use Mothtrap\Tests\Fixtures\Thrower;
 use Mothtrap\Tests\Support\ReferenceServer;
+use Mothtrap\Transport\MemoryStateStore;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
@@ -50,6 +51,7 @@ final class ReferenceServerTest extends TestCase
             'environment' => 'testing',
             'http_client' => $http,
             'mode' => 'worker',
+            'state_store' => new MemoryStateStore(),
             'logger' => static function (): void {},
         ]));
     }
@@ -137,17 +139,18 @@ final class ReferenceServerTest extends TestCase
     }
 
     #[DataProvider('httpClients')]
-    public function test_a_dropped_answer_is_sent_again_with_the_same_id(HttpClientInterface $http): void
+    public function test_a_dropped_answer_starts_a_pause_with_no_retry(HttpClientInterface $http): void
     {
         ReferenceServer::faults([['dropResponse' => true]]);
         $client = $this->client($http);
-        $client->captureMessage('retry me');
-        $client->flush();
+        foreach (['first', 'paused'] as $message) {
+            $client->captureMessage($message);
+            $client->flush();
+        }
 
-        $requests = ReferenceServer::requests();
-        self::assertCount(2, $requests);
-        self::assertSame($requests[0]['batch']['items'][0]['id'], $requests[1]['batch']['items'][0]['id']);
-        self::assertSame(1, ReferenceServer::events()[0]['duplicates']);
+        self::assertCount(1, ReferenceServer::requests());
+        self::assertTrue($client->state()->isPaused());
+        self::assertSame(['event' => 1], $client->state()->dropped());
     }
 
     #[DataProvider('httpClients')]

@@ -30,7 +30,7 @@ final class Mothtrap
         try {
             $client = new Client(new Options($options));
         } catch (Throwable $error) {
-            $logger = new SdkLogger(is_callable($options['logger'] ?? null) ? $options['logger'] : null);
+            $logger = SdkLogger::withoutClient(is_callable($options['logger'] ?? null) ? $options['logger'] : null);
             $logger->error('init failed, so the SDK is off: ' . $error->getMessage());
             $client = new Client(new Options(['enabled' => false]));
         }

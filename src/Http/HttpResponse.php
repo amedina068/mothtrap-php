@@ -6,7 +6,10 @@ namespace Mothtrap\Http;
 
 final class HttpResponse
 {
-    /** The clients keep at most this many bytes of a body (audit P12). */
+    /**
+     * The clients read at most this many bytes of a body (audit P12). Then
+     * they close the connection.
+     */
     public const MAX_BODY_BYTES = 64 * 1024;
 
     /** @var array<string, string> */
@@ -14,11 +17,13 @@ final class HttpResponse
 
     /**
      * @param  array<string, string>  $headers  The names can have any case.
+     * @param  bool  $truncated  True when the server sent more than MAX_BODY_BYTES.
      */
     public function __construct(
         public readonly int $status,
         array $headers = [],
         public readonly string $body = '',
+        public readonly bool $truncated = false,
     ) {
         $lower = [];
         foreach ($headers as $name => $value) {
@@ -33,11 +38,14 @@ final class HttpResponse
     }
 
     /**
+     * The JSON object of the body, or null. A body that is too large is not
+     * an answer of Mothtrap.
+     *
      * @return array<string, mixed>|null
      */
     public function json(): ?array
     {
-        $decoded = json_decode($this->body, true);
+        $decoded = $this->truncated ? null : json_decode($this->body, true);
         if (! is_array($decoded)) {
             return null;
         }

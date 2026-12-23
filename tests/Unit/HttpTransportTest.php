@@ -5,11 +5,12 @@ declare(strict_types=1);
 namespace Mothtrap\Tests\Unit;
 
 use Mothtrap\Http\HttpResponse;
-use Mothtrap\Http\NetworkException;
 use Mothtrap\Options;
 use Mothtrap\SdkLogger;
+use Mothtrap\Tests\Support\BrokenStateStore;
 use Mothtrap\Tests\Support\FakeHttpClient;
 use Mothtrap\Tests\Support\Schema;
+use Mothtrap\Time;
 use Mothtrap\Transport\HttpTransport;
 use Mothtrap\Transport\MemoryStateStore;
 use Mothtrap\Transport\SendState;
@@ -22,11 +23,13 @@ final class HttpTransportTest extends TestCase
 
     private SendState $state;
 
-    /** @var list<float> */
-    private array $waits = [];
-
     /** @var list<string> */
     private array $logged = [];
+
+    protected function tearDown(): void
+    {
+        Time::useClock(null);
+    }
 
     private function transport(array $options = []): HttpTransport
     {
@@ -42,9 +45,7 @@ final class HttpTransportTest extends TestCase
             $this->logged[] = $message;
         });
 
-        return new HttpTransport($options, $this->state, $logger, $this->http, function (float $seconds): void {
-            $this->waits[] = $seconds;
-        });
+        return new HttpTransport($options, $this->state, $logger, $this->http);
     }
 
     /**
@@ -81,7 +82,8 @@ final class HttpTransportTest extends TestCase
         self::assertSame('1.3', $request['headers']['Mothtrap-Protocol']);
         self::assertArrayNotHasKey('Rustybar-Protocol', $request['headers']);
         self::assertSame('mothtrap.php/0.1.0', $request['headers']['User-Agent']);
-        self::assertSame(2.0, $request['timeout']);
+        self::assertEqualsWithDelta(2.0, $request['timeout'], 0.2);
+        self::assertLessThanOrEqual(2.0, $request['timeout']);
         self::assertSame(1.0, $request['connect_timeout']);
         Schema::assertValidBatch($request['batch']);
     }
@@ -112,64 +114,7 @@ final class HttpTransportTest extends TestCase
         self::assertCount(50, $this->http->items(1));
     }
 
-    public function test_a_worker_retries_a_5xx_with_the_same_ids(): void
-    {
-        $transport = $this->transport();
-        $this->http->queue(FakeHttpClient::error(503, 'cannot_store'), FakeHttpClient::error(500, 'internal_error'));
-        $results = $transport->send(self::items(1), self::SDK);
-
-        self::assertCount(3, $this->http->requests);
-        self::assertSame($this->http->items(0)[0]['id'], $this->http->items(2)[0]['id']);
-        self::assertTrue($results[0]->ok());
-        self::assertSame(3, $results[0]->attempts);
-        self::assertCount(2, $this->waits);
-        self::assertLessThanOrEqual(1.0, $this->waits[0]);
-        self::assertLessThanOrEqual(2.0, $this->waits[1]);
-    }
-
-    public function test_a_worker_stops_after_3_retries(): void
-    {
-        $transport = $this->transport();
-        $this->http->queue(...array_fill(0, 4, FakeHttpClient::error(503, 'cannot_store')));
-        $results = $transport->send(self::items(1), self::SDK);
-
-        self::assertCount(4, $this->http->requests);
-        self::assertSame(503, $results[0]->status);
-        self::assertStringContainsString('dropped the batch', $this->logged[0]);
-    }
-
-    public function test_a_web_request_sends_one_time_with_no_retry(): void
-    {
-        $transport = $this->transport(['mode' => 'request']);
-        $this->http->queue(FakeHttpClient::error(503, 'cannot_store'));
-        $transport->send(self::items(1), self::SDK);
-
-        self::assertCount(1, $this->http->requests);
-        self::assertSame([], $this->waits);
-    }
-
-    public function test_a_network_error_is_retried(): void
-    {
-        $transport = $this->transport();
-        $this->http->queue(new NetworkException('Connection reset'));
-        $results = $transport->send(self::items(1), self::SDK);
-
-        self::assertCount(2, $this->http->requests);
-        self::assertTrue($results[0]->ok());
-    }
-
-    public function test_429_waits_for_retry_after_and_then_sends_again(): void
-    {
-        $transport = $this->transport();
-        $this->http->queue(FakeHttpClient::error(429, 'rate_limited', ['Retry-After' => '2', 'Mothtrap-Rate-Limits' => '2::key:rate_limited']));
-        $results = $transport->send(self::items(1), self::SDK);
-
-        self::assertSame([2.0], $this->waits);
-        self::assertCount(2, $this->http->requests);
-        self::assertTrue($results[0]->ok());
-    }
-
-    public function test_a_long_retry_after_drops_the_batch_and_blocks_new_items(): void
+    public function test_a_429_drops_the_batch_and_blocks_new_items(): void
     {
         $transport = $this->transport();
         $this->http->queue(FakeHttpClient::error(429, 'rate_limited', ['Retry-After' => '30', 'Mothtrap-Rate-Limits' => '30::key:rate_limited']));
@@ -177,7 +122,6 @@ final class HttpTransportTest extends TestCase
         $transport->send(self::items(2), self::SDK);
 
         self::assertCount(1, $this->http->requests);
-        self::assertSame([], $this->waits);
         self::assertSame(['event' => 2], $this->state->dropped());
     }
 
@@ -205,14 +149,105 @@ final class HttpTransportTest extends TestCase
         self::assertFalse($this->state->isBlocked('log'));
     }
 
-    public function test_retry_after_can_be_an_http_date(): void
+    /**
+     * @return iterable<string, array{?string, ?float}>
+     */
+    public static function retryAfterValues(): iterable
     {
-        $wait = HttpTransport::retryAfter(gmdate('D, d M Y H:i:s \G\M\T', time() + 20));
+        yield 'no header' => [null, null];
+        yield 'seconds' => ['5', 5.0];
+        yield 'zero' => ['0', 0.0];
+        yield 'too long' => ['999999999', 3600.0];
+        yield 'more digits than an int' => [str_repeat('9', 400), 3600.0];
+        yield 'negative' => ['-5', null];
+        yield 'a fraction' => ['1.5', null];
+        yield 'an exponent' => ['1e3', null];
+        yield 'text' => ['soon', null];
+        yield 'a relative date of PHP' => ['tomorrow', null];
+        yield 'a date' => ['Wed, 16 Dec 2026 10:00:20 GMT', 20.0];
+        yield 'a date in the old form' => ['Wednesday, 16-Dec-26 10:00:20 GMT', 20.0];
+        yield 'a date of asctime' => ['Wed Dec 16 10:00:20 2026', 20.0];
+        yield 'a date in the past' => ['Wed, 16 Dec 2026 09:00:00 GMT', 0.0];
+    }
 
-        self::assertNotNull($wait);
-        self::assertEqualsWithDelta(20.0, $wait, 2.0);
-        self::assertSame(5.0, HttpTransport::retryAfter('5'));
-        self::assertNull(HttpTransport::retryAfter('not a date'));
+    #[\PHPUnit\Framework\Attributes\DataProvider('retryAfterValues')]
+    public function test_retry_after_is_whole_seconds_or_an_http_date(?string $header, ?float $seconds): void
+    {
+        Time::useClock(static fn(): float => 1797415200.0);
+
+        self::assertSame($seconds, HttpTransport::retryAfter($header));
+    }
+
+    /**
+     * @return iterable<string, array{array<string, string>}>
+     */
+    public static function limitsWithNoTime(): iterable
+    {
+        yield 'negative Retry-After' => [['Retry-After' => '-5']];
+        yield 'Retry-After that is text' => [['Retry-After' => 'soon']];
+        yield 'negative rate limit' => [['Mothtrap-Rate-Limits' => '-5::key:rate_limited']];
+        yield 'no header' => [[]];
+    }
+
+    /**
+     * @param  array<string, string>  $headers
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('limitsWithNoTime')]
+    public function test_a_429_with_no_valid_time_blocks_for_60_seconds(array $headers): void
+    {
+        $now = 1000.0;
+        Time::useClock(static function () use (&$now): float {
+            return $now;
+        });
+        $transport = $this->transport();
+        $this->http->queue(FakeHttpClient::error(429, 'rate_limited', $headers));
+        $transport->send(self::items(1), self::SDK);
+        $now += 59;
+        $transport->send(self::items(1), self::SDK);
+        self::assertCount(1, $this->http->requests);
+
+        $now += 2;
+        $transport->send(self::items(1), self::SDK);
+        self::assertCount(2, $this->http->requests);
+    }
+
+    /**
+     * @return iterable<string, array{HttpResponse, int}>
+     */
+    public static function longLimits(): iterable
+    {
+        $long = ['Retry-After' => '31536000'];
+        yield 'the 429 of a proxy' => [new HttpResponse(429, $long, '<html>'), 3600];
+        yield 'the 429 of Mothtrap' => [FakeHttpClient::error(429, 'rate_limited', ['Retry-After' => '7200']), 7200];
+        yield 'an entry of one day' => [FakeHttpClient::error(429, 'rate_limited', ['Mothtrap-Rate-Limits' => '86400:event:server:unsupported']), 86400];
+        yield 'an entry of one year' => [FakeHttpClient::error(429, 'rate_limited', ['Mothtrap-Rate-Limits' => '31536000::key:rate_limited']), 86400];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('longLimits')]
+    public function test_a_long_limit_has_its_maximum(HttpResponse $answer, int $seconds): void
+    {
+        $now = 1797415200.0;
+        Time::useClock(static function () use (&$now): float {
+            return $now;
+        });
+        $transport = $this->transport();
+        $this->http->queue($answer);
+        $transport->send(self::items(1), self::SDK);
+        $now += $seconds - 1;
+        self::assertTrue($this->state->isBlocked('event'));
+        $now += 2;
+        self::assertFalse($this->state->isBlocked('event'));
+    }
+
+    public function test_a_429_stops_the_other_batches_of_the_flush(): void
+    {
+        $transport = $this->transport();
+        $this->http->queue(FakeHttpClient::error(429, 'rate_limited', ['Retry-After' => '30']));
+        $transport->send(self::items(250), self::SDK);
+
+        self::assertCount(1, $this->http->requests);
+        self::assertSame(['event' => 150], $this->state->dropped());
+        self::assertFalse($this->state->isPaused());
     }
 
     public function test_an_unsupported_type_is_blocked_for_the_time_of_the_header(): void
@@ -277,24 +312,13 @@ final class HttpTransportTest extends TestCase
         self::assertStringContainsString((string) $status, $this->logged[0]);
     }
 
-    public function test_a_plain_404_names_an_old_server(): void
+    public function test_a_plain_404_names_the_url_and_an_old_server(): void
     {
         $transport = $this->transport();
         $this->http->queue(new HttpResponse(404, [], 'Not Found'));
         $transport->send(self::items(1), self::SDK);
 
-        self::assertStringContainsString('older than v0.4.0', $this->logged[0]);
-    }
-
-    public function test_an_html_answer_drops_the_batch_and_logs_one_error(): void
-    {
-        $transport = $this->transport();
-        $this->http->queue(new HttpResponse(200, ['Content-Type' => 'text/html'], '<html></html>'));
-        $transport->send(self::items(1), self::SDK);
-
-        self::assertCount(1, $this->http->requests);
-        self::assertStringContainsString('not JSON', $this->logged[0]);
-        self::assertNull($this->state->disabledReason());
+        self::assertStringContainsString('the URL is wrong, or the Mothtrap server is older than v0.4.0', $this->logged[0]);
     }
 
     public function test_400_drops_the_batch_with_no_retry(): void
@@ -306,23 +330,13 @@ final class HttpTransportTest extends TestCase
         self::assertCount(1, $this->http->requests);
     }
 
-    public function test_a_state_store_that_fails_does_not_throw(): void
+    public function test_a_state_store_that_fails_does_not_throw_and_the_memory_keeps_the_state(): void
     {
-        $state = new SendState(new class implements \Mothtrap\Transport\StateStoreInterface {
-            public function get(string $key): mixed
-            {
-                throw new \RuntimeException('cache down');
-            }
-
-            public function set(string $key, mixed $value, int $ttlSeconds): void
-            {
-                throw new \RuntimeException('cache down');
-            }
-        });
+        $state = new SendState(new BrokenStateStore());
         $state->disable('invalid_key');
         $state->block([], 10);
 
-        self::assertNull($state->disabledReason());
-        self::assertFalse($state->isBlocked('event'));
+        self::assertSame('invalid_key', $state->disabledReason());
+        self::assertTrue($state->isBlocked('event'));
     }
 }

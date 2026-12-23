@@ -8,7 +8,6 @@ use Mothtrap\Client;
 use Mothtrap\Http\HttpResponse;
 use Mothtrap\Options;
 use Mothtrap\Release;
-use Mothtrap\SdkLogger;
 use Mothtrap\Serializer;
 use Mothtrap\Tests\Fixtures\CountingCollection;
 use Mothtrap\Tests\Support\FakeHttpClient;
@@ -16,7 +15,6 @@ use Mothtrap\Transport\HttpTransport;
 use Mothtrap\Transport\MemoryStateStore;
 use Mothtrap\Transport\MemoryTransport;
 use Mothtrap\Transport\SendState;
-use Mothtrap\Uuid;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -141,7 +139,7 @@ final class HardeningTest extends TestCase
         self::assertSame(2, $calls);
     }
 
-    public function test_p11_retry_after_is_capped_at_300_seconds(): void
+    public function test_p11_a_limit_has_a_maximum(): void
     {
         $store = new MemoryStateStore();
         $state = new SendState($store);
@@ -149,12 +147,12 @@ final class HardeningTest extends TestCase
         $state->block([], HttpTransport::retryAfter('999999999') ?? 0.0);
         $state->applyRateLimitHeader('999999999:error:key');
 
-        self::assertSame(300.0, HttpTransport::retryAfter('999999999'));
+        self::assertSame(3600.0, HttpTransport::retryAfter('999999999'));
         self::assertTrue($state->isBlocked('event'));
         $limits = $store->get('mothtrap.limits');
         self::assertIsArray($limits);
         foreach ($limits as $until) {
-            self::assertLessThanOrEqual(microtime(true) + 300, $until);
+            self::assertLessThanOrEqual(microtime(true) + SendState::MAX_WAIT_SECONDS, $until);
         }
     }
 
@@ -175,24 +173,6 @@ final class HardeningTest extends TestCase
         self::assertNotNull($first->state()->disabledReason());
         self::assertNull($second->state()->disabledReason());
         self::assertCount(1, $other->requests);
-    }
-
-    public function test_p12_the_retries_of_a_worker_stop_after_15_seconds(): void
-    {
-        $http = new FakeHttpClient();
-        for ($i = 0; $i < 4; $i++) {
-            $http->queue(new HttpResponse(503, ['retry-after' => '10'], ''));
-        }
-        $waits = [];
-        $options = new Options(['url' => 'https://errors.example.com', 'key' => self::KEY, 'release' => null, 'project_root' => null, 'mode' => 'worker']);
-        $transport = new HttpTransport($options, new SendState(new MemoryStateStore()), new SdkLogger(static fn(string $message) => null), $http, static function (float $seconds) use (&$waits): void {
-            $waits[] = $seconds;
-        });
-
-        $transport->send([['type' => 'event', 'id' => Uuid::v4(), 'data' => ['timestamp' => '2026-12-16T10:00:00.000Z', 'level' => 'error', 'platform' => 'php']]], ['name' => 'mothtrap.php', 'version' => '0.1.0']);
-
-        self::assertSame([10.0], $waits);
-        self::assertCount(2, $http->requests);
     }
 
     public function test_p13_a_head_ref_outside_the_git_folder_is_refused(): void

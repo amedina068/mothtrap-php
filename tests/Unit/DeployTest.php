@@ -15,6 +15,7 @@ use Mothtrap\Mothtrap;
 use Mothtrap\Options;
 use Mothtrap\Tests\Support\FakeHttpClient;
 use Mothtrap\Tests\Support\Schema;
+use Mothtrap\Transport\MemoryStateStore;
 use Mothtrap\Transport\MemoryTransport;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -47,6 +48,7 @@ final class DeployTest extends TestCase
             'environment' => 'production',
             'http_client' => $this->http,
             'mode' => 'worker',
+            'state_store' => new MemoryStateStore(),
             'register_error_handlers' => false,
             'logger' => function (string $message): void {
                 $this->logged[] = $message;

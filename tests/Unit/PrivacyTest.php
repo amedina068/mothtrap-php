@@ -230,6 +230,76 @@ final class PrivacyTest extends TestCase
         $this->assertNoSecret(['hunter2-in-source']);
     }
 
+    public function test_the_text_rules_apply_to_extra_contexts_and_query_values(): void
+    {
+        $client = $this->client();
+        $client->getScope()->setExtra('note', 'mail ana@example.com with password=hunter2')->setContext('job', ['line' => 'token=abc123xyz']);
+        $client->captureMessage('x', fields: ['request' => [
+            'query' => ['q' => 'bearer abcdef123456', 'page' => '2'],
+            'cookies' => ['theme' => 'password=hunter3'],
+        ], 'user' => ['id' => '1', 'data' => ['bio' => 'write to bob@example.com']]]);
+        $client->flush();
+
+        $this->assertNoSecret(['ana@example.com', 'hunter2', 'abc123xyz', 'abcdef123456', 'hunter3', 'bob@example.com']);
+        self::assertSame('2', $this->transport->events()[0]['request']['query']['page']);
+    }
+
+    /**
+     * The complete event, with the URLs in each place that has a URL rule.
+     *
+     * @param  list<string>  $fields
+     * @return array{headers: array<string, string>, url: string, scope: string, event: string}
+     */
+    private function urls(string $url, array $fields = []): array
+    {
+        $client = $this->client(['scrub_fields' => $fields]);
+        $client->addBreadcrumb('from the scope', data: ['url' => $url]);
+        $client->captureMessage('x', fields: [
+            'request' => ['url' => $url, 'headers' => ['Referer' => $url, 'origin' => $url]],
+            'breadcrumbs' => [['timestamp' => '2026-12-23T10:00:00.000Z', 'message' => 'of the event', 'data' => ['url' => $url]]],
+        ]);
+        $event = $this->onlyEvent($client);
+
+        return ['headers' => $event['request']['headers'], 'url' => $event['request']['url'], 'scope' => $event['breadcrumbs'][0]['data']['url'], 'event' => $event['breadcrumbs'][1]['data']['url']];
+    }
+
+    public function test_a_key_rule_wins_over_the_url_rule(): void
+    {
+        $url = 'https://shop.example.com/pay?x=1';
+
+        // Version 0.4.0 gives the same event.
+        self::assertSame([
+            'headers' => ['Referer' => '[Filtered]', 'origin' => '[Filtered]'],
+            'url' => $url,
+            'scope' => '[Filtered]',
+            'event' => '[Filtered]',
+        ], $this->urls($url, ['referer', 'origin', 'url']));
+    }
+
+    public function test_the_url_rule_keeps_the_card_rule(): void
+    {
+        $clean = 'https://shop.example.com/pay?[Filtered]#card=[Filtered]';
+
+        self::assertSame([
+            'headers' => ['Referer' => $clean, 'origin' => $clean],
+            'url' => $clean,
+            'scope' => $clean,
+            'event' => $clean,
+        ], $this->urls('https://shop.example.com/pay?4111111111111111#card=4242424242424242'));
+    }
+
+    public function test_the_url_rule_filters_the_query_and_the_user_info(): void
+    {
+        $clean = 'https://ana:[Filtered]@shop.example.com/reset/[Filtered]?token=[Filtered]&page=2#top';
+
+        self::assertSame([
+            'headers' => ['Referer' => $clean, 'origin' => $clean],
+            'url' => $clean,
+            'scope' => $clean,
+            'event' => $clean,
+        ], $this->urls('https://ana:hunter2@shop.example.com/reset/0123456789abcdef0123456789abcdef01?token=abc&page=2#top'));
+    }
+
     public function test_the_scrub_option_off_keeps_the_values(): void
     {
         $client = $this->client(['scrub' => false]);
