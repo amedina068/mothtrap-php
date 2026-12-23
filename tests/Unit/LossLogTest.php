@@ -171,6 +171,37 @@ final class LossLogTest extends TestCase
         $this->assertOneLine(['a cause']);
     }
 
+    /**
+     * @return iterable<string, array{HttpResponse|NetworkException}>
+     */
+    public static function refusals(): iterable
+    {
+        yield 'network error' => [new NetworkException('down')];
+        yield 'refusal' => [FakeHttpClient::error(401, 'invalid_key')];
+        yield 'rate limit' => [FakeHttpClient::error(429, 'rate_limited', ['Retry-After' => '300'])];
+    }
+
+    /**
+     * A flush has batches of 100 events, and it stops at the first failure.
+     */
+    #[DataProvider('refusals')]
+    public function test_the_log_counts_each_lost_event_one_time(HttpResponse|NetworkException $answer): void
+    {
+        $this->http->queue($answer);
+        $client = $this->client();
+        $client->holdAutoFlush();
+        self::capture($client, 450);
+        $client->flush();
+        $this->assertOneLine(['This send lost 450 events']);
+        self::assertSame(['event' => 350], $client->state()->dropped());
+        $client->end();
+        self::assertSame([], $this->newLines());
+
+        self::capture($client, 2);
+        $client->end();
+        $this->assertOneLine(['This process ends. It dropped 2 events']);
+    }
+
     public function test_a_failed_send_of_two_processes_gives_the_loss_of_each_one(): void
     {
         // The two processes send before one of them sees the pause.

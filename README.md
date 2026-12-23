@@ -319,7 +319,7 @@ The SDK never writes one line for each lost event. It writes these lines:
 
 No line has the number of events that all the processes lost together. A web request does not write a line for the events that it drops in a pause. Thus the line of the start is the only line of an outage that only web requests see.
 
-**PHP-FPM.** The SDK sends after the end of the response. With the default settings of PHP-FPM, `error_log()` writes to the web server through the response, so a line after the end of the response is lost. The SDK keeps such a line in the state store, and the next request writes it to the error log of the web server. The line has the time of the problem at its end. To see the line at once, set a log file in the pool:
+**PHP-FPM.** The SDK sends after the end of the response. With the default settings of PHP-FPM, `error_log()` writes to the web server through the response, so a line after the end of the response is lost. The SDK keeps such a line in its folder in the temporary folder (see [The state store](#the-state-store)), and the next request writes it to the error log of the web server. The line has the time of the problem at its end. To see the line at once, set a log file in the pool:
 
 ```ini
 php_admin_value[error_log] = /var/log/php/app.log
@@ -334,7 +334,7 @@ In PHP-FPM, each request starts with no memory of the last one. Thus the process
 - Each container has its own temporary folder, so each container has its own pause.
 - To end a pause or a turn-off by hand, remove the folder and restart the long-running processes.
 
-To use another store, for example Redis, set `state_store` to a `StateStoreInterface`. If the store can add a key only when it does not exist, also implement `AtomicStateStoreInterface`. Then exactly one process sends the probe.
+To use another store, for example Redis, set `state_store` to a `StateStoreInterface`. The SDK calls that store only when it captures or sends an event. A request with no event makes no call, so a slow store does not slow it. The log lines stay in the folder. If the store can add a key only when it does not exist, also implement `AtomicStateStoreInterface`. Then exactly one process sends the probe.
 
 ### Queue workers and other long-running processes
 

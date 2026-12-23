@@ -142,6 +142,7 @@ final class HttpTransport implements TransportInterface
             $results = [];
             $sent = 0;
             $total = count($items);
+            $this->losses->sendStarts();
             foreach ($this->chunks($items) as $chunk) {
                 $sent += count($chunk);
                 array_push($results, ...$this->sendBatch($chunk, $sdk, true));
@@ -171,6 +172,7 @@ final class HttpTransport implements TransportInterface
             }
             // Another answer can also have a rate limit for the next items.
             $this->losses->rateLimit(0);
+            $this->losses->sendEnds();
             if ($this->http instanceof CurlClient) {
                 $this->http->releaseInCli();
             }

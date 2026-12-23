@@ -99,7 +99,7 @@ final class Client
         $store = $options->stateStore ?? ($options->transport !== null ? new MemoryStateStore() : new FileStateStore());
         $this->state = new SendState($store, $namespace, $options->outagePause);
         // Without a URL or a key, the folder of the app names the app.
-        $this->logger = new SdkLogger($options->logger, Sapi::isCli() ? null : $this->state, $options->projectRoot ?? (string) getcwd());
+        $this->logger = new SdkLogger($options->logger, SdkLogger::shared($namespace), $options->projectRoot ?? (string) getcwd());
         $this->logger->hideKeyOf($options);
         $this->losses = new LossLog($this->state, $this->logger, $options->host(), $options->isLongProcess());
         foreach ($options->deprecatedEnv as $name) {

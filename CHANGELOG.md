@@ -31,7 +31,7 @@ A Mothtrap server that is down or slow does not make the app slow. The SDK obeys
 - `FileStateStore`, and the interface `AtomicStateStoreInterface` for a store that can add a key one time.
 - `SendResult::$seconds`: the time of the request. The message of `DeployResult` warns when the server is slow.
 - One log line for the start of a pause, of a turn-off and of a rate limit, with the number of events that the send lost. A worker or a command also writes one line at its first dropped event, one line when the server is back, and one line at its end. The README section "The log lines" has the list.
-- Under PHP-FPM, a log line after the end of the response is not lost. The next request writes it.
+- Under PHP-FPM, a log line after the end of the response is not lost. The next request writes it. The line waits in the private folder, also with a custom `state_store`. A request with no event never calls that store.
 
 ### Fixed
 
@@ -43,6 +43,7 @@ A Mothtrap server that is down or slow does not make the app slow. The SDK obeys
 - The buffer and the breadcrumbs have a limit in bytes. The byte count of the buffer is correct after a drop. The SDK scrubs each breadcrumb one time, not one time for each event.
 - When PCRE stops at a limit, the scrubber puts a fixed marker in place of the text. Before, the text became empty.
 - A negative `Retry-After`, or one that is not a whole number or an HTTP date, is ignored. Before, a `429` with a negative value did not block.
+- No PHP warning of the SDK reaches the error handler of the app, for example for a file that is missing. A handler that turns each warning into an exception, also for a call with `@`, does not stop the SDK or the shared pause.
 - A capture during a send makes no event. Thus a logger that sends to Mothtrap makes no loop.
 - An `exit()`, a fatal error or a stopped Fiber in `before_send` does not stop the SDK. Before, the SDK dropped each later event of the process.
 - After a fork, the child process does not send the events of its parent.

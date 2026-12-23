@@ -45,12 +45,17 @@ final class GitInfo
      */
     public static function commit(string $projectRoot): ?string
     {
+        return Quiet::run(static fn(): ?string => self::readCommit($projectRoot));
+    }
+
+    private static function readCommit(string $projectRoot): ?string
+    {
         $dirs = self::gitDirs($projectRoot);
         if ($dirs === null) {
             return null;
         }
         [$gitDir, $commonDir] = $dirs;
-        $head = @file_get_contents($gitDir . '/HEAD');
+        $head = file_get_contents($gitDir . '/HEAD');
         if ($head === false) {
             return null;
         }
@@ -68,11 +73,11 @@ final class GitInfo
             return null;
         }
         foreach (array_unique([$gitDir, $commonDir]) as $dir) {
-            $sha = @file_get_contents($dir . '/' . $ref);
+            $sha = file_get_contents($dir . '/' . $ref);
             if ($sha !== false && preg_match('/^([0-9a-f]{40})/', trim($sha), $loose) === 1) {
                 return $loose[1];
             }
-            $packed = @file_get_contents($dir . '/packed-refs');
+            $packed = file_get_contents($dir . '/packed-refs');
             if ($packed !== false && preg_match('/^([0-9a-f]{40}) ' . preg_quote($ref, '/') . '$/m', $packed, $line) === 1) {
                 return $line[1];
             }
@@ -87,11 +92,16 @@ final class GitInfo
      */
     public static function repository(string $projectRoot): ?string
     {
+        return Quiet::run(static fn(): ?string => self::readRepository($projectRoot));
+    }
+
+    private static function readRepository(string $projectRoot): ?string
+    {
         $dirs = self::gitDirs($projectRoot);
         if ($dirs === null) {
             return null;
         }
-        $config = @file_get_contents($dirs[1] . '/config');
+        $config = file_get_contents($dirs[1] . '/config');
         if ($config === false) {
             return null;
         }
@@ -146,7 +156,7 @@ final class GitInfo
         $gitDir = rtrim($projectRoot, '/\\') . '/.git';
         if (is_file($gitDir)) {
             // A worktree or a submodule: ".git" is a file with "gitdir: <path>".
-            $pointer = @file_get_contents($gitDir);
+            $pointer = file_get_contents($gitDir);
             if ($pointer === false || preg_match('/^gitdir:\s*(.+)$/m', $pointer, $match) !== 1) {
                 return null;
             }
@@ -158,7 +168,7 @@ final class GitInfo
             return null;
         }
         $commonDir = $gitDir;
-        $common = @file_get_contents($gitDir . '/commondir');
+        $common = file_get_contents($gitDir . '/commondir');
         if ($common !== false) {
             $commonDir = str_starts_with(trim($common), '/') ? trim($common) : $gitDir . '/' . trim($common);
             if (! self::isGitDir($commonDir)) {

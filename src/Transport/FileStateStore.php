@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Mothtrap\Transport;
 
+use Mothtrap\Quiet;
 use Mothtrap\Time;
 use RuntimeException;
 
@@ -21,17 +22,19 @@ use RuntimeException;
  * each method throws, and the SDK uses the memory of the process.
  *
  * The files hold JSON. The store never calls unserialize().
+ *
+ * Another process can remove a file at any moment, so each file function can
+ * make a warning. The three public methods keep these warnings away from the
+ * error handler of the app.
  */
 final class FileStateStore implements AtomicStateStoreInterface
 {
     private const MAX_FILE_BYTES = 64 * 1024;
 
-    /** The type bits of a file mode, and the types that the store uses. */
+    /** The type bits of a file mode, and the type of a folder. */
     private const TYPE = 0o170000;
 
     private const FOLDER = 0o040000;
-
-    private const REGULAR = 0o100000;
 
     private readonly string $parent;
 
@@ -45,19 +48,14 @@ final class FileStateStore implements AtomicStateStoreInterface
 
     public function get(string $key): mixed
     {
-        [$value, $until] = $this->read($this->path($key));
+        [$value, $until] = Quiet::run(fn(): array => $this->read($this->path($key)));
 
         return $until < Time::now() ? null : $value;
     }
 
     public function set(string $key, mixed $value, int $ttlSeconds): void
     {
-        $path = $this->path($key);
-        $temporary = $this->write(dirname($path), $value, $ttlSeconds);
-        if (! @rename($temporary, $path)) {
-            @unlink($temporary);
-            throw $this->failure('cannot rename a file');
-        }
+        Quiet::run(fn() => $this->replace($this->path($key), $value, $ttlSeconds));
     }
 
     /**
@@ -67,7 +65,11 @@ final class FileStateStore implements AtomicStateStoreInterface
      */
     public function add(string $key, mixed $value, int $ttlSeconds): bool
     {
-        $path = $this->path($key);
+        return Quiet::run(fn(): bool => $this->addFile($this->path($key), $value, $ttlSeconds));
+    }
+
+    private function addFile(string $path, mixed $value, int $ttlSeconds): bool
+    {
         if ($this->read($path)[1] >= Time::now()) {
             return false;
         }
@@ -76,11 +78,20 @@ final class FileStateStore implements AtomicStateStoreInterface
             if (! flock($lock, LOCK_EX | LOCK_NB) || $this->read($path)[1] >= Time::now()) {
                 return false;
             }
-            $this->set($key, $value, $ttlSeconds);
+            $this->replace($path, $value, $ttlSeconds);
 
             return true;
         } finally {
             fclose($lock);
+        }
+    }
+
+    private function replace(string $path, mixed $value, int $ttlSeconds): void
+    {
+        $temporary = $this->write(dirname($path), $value, $ttlSeconds);
+        if (! rename($temporary, $path)) {
+            unlink($temporary);
+            throw $this->failure('cannot rename a file');
         }
     }
 
@@ -95,7 +106,8 @@ final class FileStateStore implements AtomicStateStoreInterface
     private function openLock(string $path)
     {
         clearstatcache(true, $path);
-        $lock = @lstat($path) === false || $this->isRegularFile($path) ? @fopen($path, 'c') : false;
+        $isMissing = ! file_exists($path) && ! is_link($path);
+        $lock = $isMissing || $this->isRegularFile($path) ? fopen($path, 'c') : false;
         if ($lock === false) {
             throw $this->failure('cannot open the lock');
         }
@@ -109,9 +121,8 @@ final class FileStateStore implements AtomicStateStoreInterface
     private function isRegularFile(string $path): bool
     {
         clearstatcache(true, $path);
-        $stat = @lstat($path);
 
-        return $stat !== false && ($stat['mode'] & self::TYPE) === self::REGULAR;
+        return is_file($path) && ! is_link($path);
     }
 
     private function path(string $key): string
@@ -124,7 +135,7 @@ final class FileStateStore implements AtomicStateStoreInterface
      */
     private function read(string $path): array
     {
-        $text = $this->isRegularFile($path) ? @file_get_contents($path, false, null, 0, self::MAX_FILE_BYTES) : false;
+        $text = $this->isRegularFile($path) ? file_get_contents($path, false, null, 0, self::MAX_FILE_BYTES) : false;
         $data = $text === false ? null : json_decode($text, true);
         if (! is_array($data) || ! is_numeric($data['until'] ?? null)) {
             return [null, 0.0];
@@ -140,16 +151,16 @@ final class FileStateStore implements AtomicStateStoreInterface
     {
         $this->removeOldFiles($directory);
         $until = Time::now() + $ttlSeconds;
-        $text = json_encode(['until' => $until, 'value' => $value], JSON_THROW_ON_ERROR);
+        $text = json_encode(['until' => $until, 'value' => $value], JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE);
         [$file, $path] = $this->newFile($directory);
-        $written = @fwrite($file, $text);
+        $written = fwrite($file, $text);
         fclose($file);
         if ($written !== strlen($text)) {
-            @unlink($path);
+            unlink($path);
             throw $this->failure('cannot write a file');
         }
         // The time of the file is the end of its value, for removeOldFiles().
-        @touch($path, (int) ceil($until));
+        touch($path, (int) ceil($until));
 
         return $path;
     }
@@ -163,7 +174,7 @@ final class FileStateStore implements AtomicStateStoreInterface
     private function newFile(string $directory): array
     {
         $path = $directory . '/' . bin2hex(random_bytes(16)) . '.tmp';
-        $file = @fopen($path, 'x');
+        $file = fopen($path, 'x');
         if ($file === false) {
             throw $this->failure('cannot make a file');
         }
@@ -178,10 +189,10 @@ final class FileStateStore implements AtomicStateStoreInterface
     private function removeOldFiles(string $directory): void
     {
         $now = Time::now();
-        foreach (@scandir($directory) ?: [] as $name) {
+        foreach (scandir($directory) ?: [] as $name) {
             $path = $directory . '/' . $name;
-            if (preg_match('/\.(json|tmp)$/', $name) === 1 && is_file($path) && (float) @filemtime($path) < $now - 60) {
-                @unlink($path);
+            if (preg_match('/\.(json|tmp)$/', $name) === 1 && is_file($path) && (float) filemtime($path) < $now - 60) {
+                unlink($path);
             }
         }
     }
@@ -196,18 +207,18 @@ final class FileStateStore implements AtomicStateStoreInterface
         // In a folder that all users can write, only the sticky bit stops
         // another user from the rename of our folder.
         clearstatcache(true, $this->parent);
-        $mode = @fileperms($this->parent);
+        $mode = fileperms($this->parent);
         if ($mode === false || ($mode & 0o1002) === 0o0002) {
             throw $this->failure('the folder ' . $this->parent . ' is not safe');
         }
         $directory = $this->parent . '/mothtrap-' . $user;
         clearstatcache(true, $directory);
         if (! file_exists($directory) && ! is_link($directory)) {
-            @mkdir($directory, 0o700);
+            mkdir($directory, 0o700);
             clearstatcache(true, $directory);
         }
         // lstat() reads the link itself, so a symlink is not a folder here.
-        $stat = @lstat($directory);
+        $stat = lstat($directory);
         if ($stat === false || ($stat['mode'] & self::TYPE) !== self::FOLDER || $stat['uid'] !== $user || ($stat['mode'] & 0o077) !== 0) {
             throw $this->failure('the folder ' . $directory . ' is not a private folder of this user');
         }
@@ -227,10 +238,10 @@ final class FileStateStore implements AtomicStateStoreInterface
         if (PHP_OS_FAMILY === 'Windows') {
             throw $this->failure('Windows has no file owner');
         }
-        $file = @tempnam($this->parent, 'mothtrap');
-        $owner = $file === false ? false : @fileowner($file);
+        $file = tempnam($this->parent, 'mothtrap');
+        $owner = $file === false ? false : fileowner($file);
         if ($file !== false) {
-            @unlink($file);
+            unlink($file);
         }
         if ($owner === false) {
             throw $this->failure('cannot read the user of the process');

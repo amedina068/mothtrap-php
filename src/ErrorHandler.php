@@ -177,7 +177,7 @@ final class ErrorHandler
         }
         $bytes = self::bytes($limit);
         if ($bytes > 0) {
-            @ini_set('memory_limit', (string) ($bytes + self::MEMORY_RAISE_BYTES));
+            Quiet::run(static fn(): string|false => ini_set('memory_limit', (string) ($bytes + self::MEMORY_RAISE_BYTES)));
         }
     }
 

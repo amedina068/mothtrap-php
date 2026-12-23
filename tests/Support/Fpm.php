@@ -44,8 +44,9 @@ final class Fpm
     {
         $socket = $folder . '/fpm.sock';
         file_put_contents($folder . '/fpm.conf', "[global]\nerror_log = {$folder}/fpm.log\n[www]\nlisten = {$socket}\npm = static\npm.max_children = 1\n");
-        // -n reads no php.ini, so error_log has its default: not set.
-        $process = proc_open([$binary, '-n', '-F', '-y', $folder . '/fpm.conf'], [1 => ['file', '/dev/null', 'w'], 2 => ['file', $folder . '/fpm.stderr', 'w']], $pipes);
+        // -n reads no php.ini, so error_log has its default: not set. The
+        // default state store uses the temporary folder.
+        $process = proc_open([$binary, '-n', '-d', 'sys_temp_dir=' . $folder, '-F', '-y', $folder . '/fpm.conf'], [1 => ['file', '/dev/null', 'w'], 2 => ['file', $folder . '/fpm.stderr', 'w']], $pipes);
         if (! is_resource($process)) {
             throw new RuntimeException('PHP-FPM did not start.');
         }

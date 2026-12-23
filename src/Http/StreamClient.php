@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Mothtrap\Http;
 
+use Mothtrap\Quiet;
 use Mothtrap\Time;
 
 /**
@@ -28,6 +29,14 @@ final class StreamClient implements HttpClientInterface
 
     public function post(string $url, #[\SensitiveParameter] array $headers, string $body, float $timeout, float $connectTimeout): HttpResponse
     {
+        return Quiet::run(fn(): HttpResponse => $this->exchange($url, $headers, $body, $timeout, $connectTimeout));
+    }
+
+    /**
+     * @param  array<string, string>  $headers
+     */
+    private function exchange(string $url, #[\SensitiveParameter] array $headers, string $body, float $timeout, float $connectTimeout): HttpResponse
+    {
         $deadline = Time::ticks() + $timeout;
         $parts = parse_url($url);
         $scheme = strtolower((string) ($parts['scheme'] ?? ''));
@@ -39,7 +48,7 @@ final class StreamClient implements HttpClientInterface
         $port = $parts['port'] ?? ($scheme === 'https' ? 443 : 80);
         $context = stream_context_create(['ssl' => ['peer_name' => trim($host, '[]'), 'verify_peer' => true, 'verify_peer_name' => true, 'allow_self_signed' => false]]);
 
-        $socket = @stream_socket_client('tcp://' . $host . ':' . $port, $code, $error, max(0.001, min($connectTimeout, $timeout)), STREAM_CLIENT_CONNECT, $context);
+        $socket = stream_socket_client('tcp://' . $host . ':' . $port, $code, $error, max(0.001, min($connectTimeout, $timeout)), STREAM_CLIENT_CONNECT, $context);
         if ($socket === false) {
             throw new NetworkException('Cannot connect to ' . $host . ': ' . ($error !== '' ? $error : 'the lookup of the host name failed') . '.');
         }
@@ -79,13 +88,14 @@ final class StreamClient implements HttpClientInterface
      */
     private function startTls($socket, float $deadline): void
     {
+        $warning = null;
         while (true) {
-            $done = @stream_socket_enable_crypto($socket, true, STREAM_CRYPTO_METHOD_TLSv1_2_CLIENT | STREAM_CRYPTO_METHOD_TLSv1_3_CLIENT);
+            $done = Quiet::run(static fn(): bool|int => stream_socket_enable_crypto($socket, true, STREAM_CRYPTO_METHOD_TLSv1_2_CLIENT | STREAM_CRYPTO_METHOD_TLSv1_3_CLIENT), $warning);
             if ($done === true) {
                 return;
             }
             if ($done === false) {
-                throw new NetworkException('The TLS connection failed: ' . (error_get_last()['message'] ?? 'no cause') . '.');
+                throw new NetworkException('The TLS connection failed: ' . ($warning ?? 'no cause') . '.');
             }
             $this->wait($socket, $deadline, false);
         }
@@ -99,7 +109,7 @@ final class StreamClient implements HttpClientInterface
         $length = strlen($request);
         for ($sent = 0; $sent < $length;) {
             $this->wait($socket, $deadline, true);
-            $count = @fwrite($socket, substr($request, $sent, 64 * 1024));
+            $count = fwrite($socket, substr($request, $sent, 64 * 1024));
             if ($count === false || feof($socket)) {
                 // The server can answer before it has the whole body, for
                 // example with 413. read() reads that answer, or throws.
@@ -179,7 +189,7 @@ final class StreamClient implements HttpClientInterface
     {
         while (true) {
             // TLS can hold bytes that stream_select() does not see. So read first.
-            $chunk = @fread($socket, self::READ_BYTES);
+            $chunk = fread($socket, self::READ_BYTES);
             if ($chunk !== false && $chunk !== '') {
                 // The time limit also applies to a server that never stops.
                 $this->left($deadline);
@@ -205,7 +215,7 @@ final class StreamClient implements HttpClientInterface
         $write = $toWrite ? [$socket] : [];
         $except = [];
         // A signal can stop stream_select(). The caller then tries again.
-        @stream_select($read, $write, $except, (int) $left, (int) (($left - floor($left)) * 1_000_000));
+        stream_select($read, $write, $except, (int) $left, (int) (($left - floor($left)) * 1_000_000));
         $this->left($deadline);
     }
 

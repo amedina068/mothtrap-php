@@ -14,7 +14,10 @@ use Mothtrap\Transport\SendState;
  * In PHP-FPM with no error_log setting, error_log() writes to the web server
  * through the request. After fastcgi_finish_request(), the request is closed
  * and the line goes nowhere. The SDK sends after that call. So the logger
- * keeps a late line in the shared state, and a later request writes it.
+ * keeps a late line in a file, and a later request writes it.
+ *
+ * Each request looks for these lines. So the logger never uses the state_store
+ * of the app, for example a Redis: a slow store then makes each page slow.
  */
 final class SdkLogger
 {
@@ -42,7 +45,7 @@ final class SdkLogger
 
     /**
      * @param  (callable(string): void)|null  $writer  The default writer is error_log().
-     * @param  SendState|null  $shared  Remembers the setup problems and the late lines for all the web requests.
+     * @param  SendState|null  $shared  Remembers the setup problems and the late lines for all the web requests. See shared().
      * @param  string  $app  A name of the app. Two apps of one user do not share their setup problems.
      */
     public function __construct(?callable $writer = null, private readonly ?SendState $shared = null, private readonly string $app = '')
@@ -62,7 +65,16 @@ final class SdkLogger
      */
     public static function withoutClient(?callable $writer = null, string $app = ''): self
     {
-        return new self($writer, Sapi::isCli() ? null : new SendState(new FileStateStore()), $app);
+        return new self($writer, self::shared(), $app);
+    }
+
+    /**
+     * The files that all the web requests of this server share. A process of
+     * the CLI has its own output, so it needs none.
+     */
+    public static function shared(string $namespace = ''): ?SendState
+    {
+        return Sapi::isCli() ? null : new SendState(new FileStateStore(), $namespace);
     }
 
     /**

@@ -50,7 +50,7 @@ final class FpmLogTest extends TestCase
     private function get(string $query): string
     {
         self::assertNotNull($this->fpm);
-        $answer = $this->fpm->get(self::SCRIPT, $query, ['STATE_FOLDER' => $this->folder]);
+        $answer = $this->fpm->get(self::SCRIPT, $query, ['STORE_CALLS' => $this->folder . '/calls']);
         self::assertSame('page', $answer['body']);
 
         return $answer['log'];
@@ -63,6 +63,7 @@ final class FpmLogTest extends TestCase
     {
         yield 'pause' => ['down', 'Outage pause of 60 seconds for errors.example.com: network error, Connection refused. This send lost 1 event.'];
         yield 'refusal' => ['refused', 'The server errors.example.com refused the batch with 401 invalid_key'];
+        yield 'a cause that is not UTF-8' => ['latin1', 'Outage pause of 60 seconds for errors.example.com: network error, Connexion refus'];
         yield 'rate limit' => ['limited', 'Rate limit of errors.example.com for 300 seconds'];
     }
 
@@ -81,5 +82,22 @@ final class FpmLogTest extends TestCase
     {
         self::assertStringContainsString('The SDK has no URL or no key', $this->get('key=none'));
         self::assertStringNotContainsString('[mothtrap]', $this->get('key=none'));
+    }
+
+    public function test_a_healthy_request_never_calls_the_store_of_the_app(): void
+    {
+        foreach (['store=custom', 'store=custom&key=none', 'store=custom'] as $query) {
+            $this->get($query);
+        }
+
+        self::assertFileDoesNotExist($this->folder . '/calls');
+    }
+
+    public function test_the_late_lines_do_not_need_the_store_of_the_app(): void
+    {
+        $this->get('store=custom&answer=down');
+        self::assertStringContainsString('[mothtrap] Outage pause of 60 seconds', $this->get('store=custom'));
+
+        self::assertStringNotContainsString('late', (string) file_get_contents($this->folder . '/calls'));
     }
 }

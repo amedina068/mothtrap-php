@@ -12,10 +12,12 @@ use Mothtrap\Http\NetworkException;
 use Mothtrap\Options;
 use Mothtrap\Tests\Fixtures\CountingCollection;
 use Mothtrap\Tests\Support\BrokenStateStore;
+use Mothtrap\Tests\Support\CountingStateStore;
 use Mothtrap\Tests\Support\FakeHttpClient;
 use Mothtrap\Tests\Support\TestClock;
 use Mothtrap\Time;
 use Mothtrap\Transport\AtomicStateStoreInterface;
+use Mothtrap\Transport\FileStateStore;
 use Mothtrap\Transport\MemoryStateStore;
 use Mothtrap\Transport\SendState;
 use Mothtrap\Transport\StateStoreInterface;
@@ -383,6 +385,51 @@ final class OutagePauseTest extends TestCase
         self::assertNull($client->captureException(new \RuntimeException('x')));
         self::assertSame(0, $collection->serialized);
         self::assertSame(['event' => 2], $client->state()->dropped());
+    }
+
+    public function test_a_healthy_process_with_no_event_never_calls_the_store(): void
+    {
+        $store = new CountingStateStore();
+        $client = new Client(new Options(['url' => 'https://errors.example.com', 'key' => 'mts_0123456789abcdef0123456789abcdef', 'http_client' => new FakeHttpClient(), 'state_store' => $store]));
+        $client->addBreadcrumb('a step');
+        $client->withScope(static fn() => $client->pushScope());
+        $client->popScope();
+        $client->holdAutoFlush();
+        $client->releaseAutoFlush();
+        $client->flush();
+        $client->reset();
+        $client->end();
+
+        self::assertSame([], $store->calls);
+    }
+
+    /**
+     * @return iterable<string, array{string}>
+     */
+    public static function causes(): iterable
+    {
+        yield 'Latin-1' => ["Connexion refus\xE9e"];
+        yield 'a cut inside a character' => ['x' . str_repeat("\u{E9}", 400)];
+    }
+
+    #[DataProvider('causes')]
+    public function test_a_cause_that_is_not_utf_8_does_not_stop_the_shared_pause(string $cause): void
+    {
+        $folder = sys_get_temp_dir() . '/mothtrap-test-' . bin2hex(random_bytes(8));
+        mkdir($folder, 0o700);
+        try {
+            (new SendState(new FileStateStore($folder)))->startPause(0.0, $cause);
+            $wait = (new SendState(new FileStateStore($folder)))->waitFor('event');
+        } finally {
+            foreach (glob($folder . '/*/*') ?: [] as $file) {
+                unlink($file);
+            }
+            array_map(rmdir(...), glob($folder . '/*') ?: []);
+            rmdir($folder);
+        }
+
+        self::assertSame('outage pause', $wait['kind'] ?? null);
+        self::assertStringStartsWith(substr($cause, 0, 10), $wait['cause']);
     }
 
     public function test_a_loop_of_events_reads_the_store_a_few_times_only(): void

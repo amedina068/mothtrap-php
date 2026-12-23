@@ -28,6 +28,9 @@ final class LossLog
 
     private int $reportedFull = 0;
 
+    /** The number of all the drops at the start of the send, or null outside a send. */
+    private ?int $dropsBeforeSend = null;
+
     /**
      * @param  bool  $ownLines  True for a process that writes lines for itself. In a web server, each request is a new client, so these lines are too many.
      */
@@ -37,6 +40,20 @@ final class LossLog
         private readonly string $host,
         private readonly bool $ownLines,
     ) {}
+
+    /**
+     * A failed send also drops the events that wait for the next batch. Its
+     * line has these events, so the later lines must not count them again.
+     */
+    public function sendStarts(): void
+    {
+        $this->dropsBeforeSend = array_sum($this->state->dropped());
+    }
+
+    public function sendEnds(): void
+    {
+        $this->dropsBeforeSend = null;
+    }
 
     /**
      * @param  float|null  $seconds  The length of the pause, or null when another process started it.
@@ -55,7 +72,7 @@ final class LossLog
             (int) ceil($seconds),
             $this->host,
             $cause,
-            self::lost($lost),
+            $this->lost($lost),
         ));
     }
 
@@ -70,7 +87,7 @@ final class LossLog
             return;
         }
         $this->told['refusal'] = true;
-        $this->logger->write($message . self::lost($lost));
+        $this->logger->write($message . $this->lost($lost));
     }
 
     /**
@@ -96,7 +113,7 @@ final class LossLog
             $this->host,
             (int) ceil($block['seconds']),
             in_array('*', $block['types'], true) ? 'items' : 'items of the type ' . implode(', ', $block['types']),
-            self::lost($lost),
+            $this->lost($lost),
         ));
     }
 
@@ -120,7 +137,7 @@ final class LossLog
             gmdate('Y-m-d H:i:s', (int) ceil($wait['until'])),
             $wait['kind'],
             $wait['cause'],
-            self::lost($lost),
+            $this->lost($lost),
         ));
     }
 
@@ -185,8 +202,14 @@ final class LossLog
         return array_sum($this->state->dropped()) - $this->state->droppedByFullBuffer() - $this->reported;
     }
 
-    private static function lost(int $count): string
+    private function lost(int $count): string
     {
+        if ($this->dropsBeforeSend !== null) {
+            $drops = array_sum($this->state->dropped());
+            $this->reported += $drops - $this->dropsBeforeSend;
+            $this->dropsBeforeSend = $drops;
+        }
+
         return $count > 0 ? ' This send lost ' . self::events($count) . '.' : '';
     }
 
