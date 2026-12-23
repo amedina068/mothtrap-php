@@ -71,6 +71,29 @@ function capture_many(int $count): array
 }
 
 /**
+ * Gives a new, empty folder for a state store and removes it after the call.
+ * So a run never sees the pause or the refusal of an earlier run.
+ *
+ * @param  callable(string): void  $run
+ */
+function with_state_folder(callable $run): void
+{
+    $folder = sys_get_temp_dir() . '/mothtrap-contract-' . bin2hex(random_bytes(8));
+    mkdir($folder, 0o700);
+    try {
+        $run($folder);
+    } finally {
+        foreach (glob($folder . '/*/*') ?: [] as $file) {
+            unlink($file);
+        }
+        foreach (glob($folder . '/*') ?: [] as $directory) {
+            rmdir($directory);
+        }
+        rmdir($folder);
+    }
+}
+
+/**
  * Starts one PHP process for each message, all at the same time. The
  * processes share the state store in the folder.
  */
@@ -84,8 +107,9 @@ function send_from_processes(string $folder, string ...$messages): void
         }
         $processes[] = $process;
     }
-    foreach ($processes as $process) {
-        proc_close($process);
+    $codes = array_map(proc_close(...), $processes);
+    if (array_filter($codes) !== []) {
+        throw new RuntimeException('A process failed. The exit codes are ' . implode(', ', $codes) . '.');
     }
 }
 
@@ -113,10 +137,18 @@ function contract_fail(string $message): never
  */
 function web_request(string $scenario, array $headers, string $body = ''): void
 {
+    with_state_folder(static fn(string $folder) => web_request_with_state($folder, $scenario, $headers, $body));
+}
+
+/**
+ * @param  array<string, string>  $headers
+ */
+function web_request_with_state(string $folder, string $scenario, array $headers, string $body): void
+{
     $socket = stream_socket_server('tcp://127.0.0.1:0');
     $port = (int) substr((string) stream_socket_get_name($socket, false), strrpos((string) stream_socket_get_name($socket, false), ':') + 1);
     fclose($socket);
-    $env = getenv() + ['CONTRACT_SCENARIO' => $scenario];
+    $env = getenv() + ['CONTRACT_SCENARIO' => $scenario, 'CONTRACT_STATE_FOLDER' => $folder];
     $process = proc_open([PHP_BINARY, '-S', '127.0.0.1:' . $port, __DIR__ . '/web.php'], [1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes, null, $env);
     for ($i = 0; $i < 50; $i++) {
         $probe = @fsockopen('127.0.0.1', $port);
@@ -131,10 +163,15 @@ function web_request(string $scenario, array $headers, string $body = ''): void
         $lines[] = $name . ': ' . $value;
     }
     $context = stream_context_create(['http' => ['method' => 'POST', 'header' => implode("\r\n", $lines), 'content' => $body, 'ignore_errors' => true]]);
-    @file_get_contents('http://127.0.0.1:' . $port . '/checkout/77?coupon=summer', false, $context);
+    $answer = @fopen('http://127.0.0.1:' . $port . '/checkout/77?coupon=summer', 'r', false, $context);
+    $status = $answer === false ? '' : (stream_get_meta_data($answer)['wrapper_data'][0] ?? '');
     usleep(500_000);
     proc_terminate($process);
     proc_close($process);
+    // The app throws, so the answer is 500.
+    if (! str_contains($status, ' 500 ')) {
+        throw new RuntimeException('The web app did not answer 500: ' . $status);
+    }
 }
 
 $pausedSteps = static function () use (&$output): void {
@@ -356,9 +393,14 @@ $scenarios = [
         $client->flush();
     },
     'fatal_error' => static function (): void {
-        $script = __DIR__ . '/fatal.php';
-        $process = proc_open([PHP_BINARY, '-d', 'memory_limit=32M', '-d', 'display_errors=0', $script], [1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes);
-        proc_close($process);
+        with_state_folder(static function (string $folder): void {
+            $process = proc_open([PHP_BINARY, '-d', 'memory_limit=32M', '-d', 'display_errors=0', '-d', 'log_errors=1', '-d', 'error_log=', __DIR__ . '/fatal.php', $folder], [1 => ['file', '/dev/null', 'w'], 2 => ['pipe', 'w']], $pipes);
+            $log = (string) stream_get_contents($pipes[2]);
+            $code = proc_close($process);
+            if ($code !== 255 || ! str_contains($log, 'Allowed memory size')) {
+                throw new RuntimeException('The process did not end with a memory error: ' . $code . ' ' . $log);
+            }
+        });
     },
     'sdk_never_throws' => static function () use (&$output): void {
         $cases = [];
@@ -400,23 +442,16 @@ $scenarios = [
         send($client, 'outage back');
     },
     'outage_shared_pause' => static function () use (&$output): void {
-        $folder = sys_get_temp_dir() . '/mothtrap-contract-' . bin2hex(random_bytes(8));
-        mkdir($folder, 0o700);
         $numbers = range(1, 4);
-        send_from_processes($folder, 'outage first');
-        send_from_processes($folder, ...array_map(static fn(int $n): string => 'outage paused ' . $n, $numbers));
-        wait_for_the_pause();
-        send_from_processes($folder, ...array_map(static fn(int $n): string => 'outage probe ' . $n, $numbers));
-        wait_for_the_pause();
-        send_from_processes($folder, 'outage back');
+        with_state_folder(static function (string $folder) use ($numbers): void {
+            send_from_processes($folder, 'outage first');
+            send_from_processes($folder, ...array_map(static fn(int $n): string => 'outage paused ' . $n, $numbers));
+            wait_for_the_pause();
+            send_from_processes($folder, ...array_map(static fn(int $n): string => 'outage probe ' . $n, $numbers));
+            wait_for_the_pause();
+            send_from_processes($folder, 'outage back');
+        });
         $output['processes'] = count($numbers);
-        foreach (glob($folder . '/*/*') ?: [] as $file) {
-            unlink($file);
-        }
-        foreach (glob($folder . '/*') ?: [] as $directory) {
-            rmdir($directory);
-        }
-        rmdir($folder);
     },
     'outage_shared_process' => static function () use ($argv): void {
         send(client(['state_store' => new FileStateStore($argv[2])]), $argv[3]);

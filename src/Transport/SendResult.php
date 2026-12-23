@@ -24,7 +24,6 @@ final class SendResult
         public readonly array $items = [],
         public readonly ?int $projectId = null,
         public readonly array $ids = [],
-        public readonly int $attempts = 1,
         public readonly ?string $protocol = null,
         public readonly float $seconds = 0.0,
     ) {}

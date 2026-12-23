@@ -61,7 +61,7 @@ final class ScrubberTest extends TestCase
 
     public function test_it_filters_values_at_all_depths(): void
     {
-        $out = (new Scrubber())->scrub([
+        $out = (new Scrubber())->scrubDeep([
             'user' => ['name' => 'Ana', 'password' => 'hunter2', 'tokens' => ['a', 'b']],
             'list' => [['api_key' => 'x']],
         ]);
@@ -76,8 +76,8 @@ final class ScrubberTest extends TestCase
     {
         $scrubber = new Scrubber();
 
-        self::assertSame('card [Filtered] end', $scrubber->scrub('card 4111 1111 1111 1111 end'));
-        self::assertSame('id 1234567890123 end', $scrubber->scrub('id 1234567890123 end'));
+        self::assertSame('card [Filtered] end', $scrubber->scrubDeep('card 4111 1111 1111 1111 end'));
+        self::assertSame('id 1234567890123 end', $scrubber->scrubDeep('id 1234567890123 end'));
     }
 
     public function test_it_filters_query_parameters_of_a_url(): void
@@ -92,7 +92,7 @@ final class ScrubberTest extends TestCase
     {
         $scrubber = new Scrubber(['Tenant-Code']);
 
-        self::assertSame(['tenant_code' => '[Filtered]'], $scrubber->scrub(['tenant_code' => 'x']));
+        self::assertSame(['tenant_code' => '[Filtered]'], $scrubber->scrubDeep(['tenant_code' => 'x']));
     }
 
     /**

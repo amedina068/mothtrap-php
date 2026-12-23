@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Mothtrap\Transport;
 
+use Closure;
 use Generator;
 use Mothtrap\Http\CurlClient;
 use Mothtrap\Http\HttpClientInterface;
@@ -11,6 +12,7 @@ use Mothtrap\Http\HttpResponse;
 use Mothtrap\Http\NetworkException;
 use Mothtrap\Http\StreamClient;
 use Mothtrap\Options;
+use Mothtrap\Scrubber;
 use Mothtrap\SdkLogger;
 use Mothtrap\Time;
 use Mothtrap\Version;
@@ -47,6 +49,8 @@ final class HttpTransport implements TransportInterface
 
     private readonly HttpClientInterface $http;
 
+    private readonly LossLog $losses;
+
     /** The end of the time limit of the flush, in Time::ticks(). */
     private float $deadline = 0.0;
 
@@ -59,12 +63,25 @@ final class HttpTransport implements TransportInterface
     /** True when the other batches of the flush must not go out. */
     private bool $stopped = false;
 
+    /** The items of the flush that the server answered. */
+    private int $answered = 0;
+
+    /**
+     * Writes the log line of the failure, with the number of lost items. The
+     * number is known at the end of the flush.
+     *
+     * @var (Closure(int): void)|null
+     */
+    private ?Closure $report = null;
+
     public function __construct(
         private readonly Options $options,
         private readonly SendState $state,
         private readonly SdkLogger $logger,
         ?HttpClientInterface $http = null,
+        ?LossLog $losses = null,
     ) {
+        $this->losses = $losses ?? new LossLog($state, $logger, $options->host(), $options->isLongProcess());
         $this->http = $http ?? (function_exists('curl_init') ? new CurlClient() : new StreamClient());
     }
 
@@ -104,6 +121,9 @@ final class HttpTransport implements TransportInterface
         $this->canPause = $canPause;
         $this->failed = false;
         $this->stopped = false;
+        $this->answered = 0;
+        $this->report = null;
+        $total = 0;
         try {
             if ($this->state->disabledReason(! $canPause) !== null) {
                 $this->drop($items);
@@ -121,6 +141,7 @@ final class HttpTransport implements TransportInterface
             }
             $results = [];
             $sent = 0;
+            $total = count($items);
             foreach ($this->chunks($items) as $chunk) {
                 $sent += count($chunk);
                 array_push($results, ...$this->sendBatch($chunk, $sdk, true));
@@ -143,6 +164,16 @@ final class HttpTransport implements TransportInterface
             $this->logger->error('The transport failed: ' . $error->getMessage());
 
             return [];
+        } finally {
+            if ($this->report !== null) {
+                ($this->report)($total - $this->answered);
+                $this->report = null;
+            }
+            // Another answer can also have a rate limit for the next items.
+            $this->losses->rateLimit(0);
+            if ($this->http instanceof CurlClient) {
+                $this->http->releaseInCli();
+            }
         }
     }
 
@@ -153,6 +184,10 @@ final class HttpTransport implements TransportInterface
     {
         foreach ($items as $item) {
             $this->state->countDropped($item['type']);
+        }
+        // The line of a failed send has the number of all its lost items.
+        if ($items !== [] && $this->report === null) {
+            $this->losses->dropped($items[0]['type']);
         }
     }
 
@@ -238,9 +273,10 @@ final class HttpTransport implements TransportInterface
         try {
             $response = $this->http->post($this->endpoint(), $headers, $body, $timeout, min($this->options->connectTimeout, $timeout));
         } catch (NetworkException $error) {
-            $this->pause('network error, ' . rtrim($error->getMessage(), '.'));
+            $message = str_replace((string) $this->options->key, Scrubber::FILTERED, $error->getMessage());
+            $this->pause('network error, ' . rtrim($message, '.'));
 
-            return [new SendResult(null, 'network_error', $error->getMessage(), ids: $ids, seconds: Time::ticks() - $started)];
+            return [new SendResult(null, 'network_error', $message, ids: $ids, seconds: Time::ticks() - $started)];
         }
 
         $seconds = Time::ticks() - $started;
@@ -268,6 +304,9 @@ final class HttpTransport implements TransportInterface
         }
 
         $isMothtrap = is_array($json['items'] ?? null) && array_is_list($json['items']);
+        if ($status === 422 || ($status >= 200 && $status < 300 && $isMothtrap)) {
+            $this->answered += count($items);
+        }
         $retryAfter = self::retryAfter($response->header('retry-after'), $code !== null ? SendState::MAX_WAIT_SECONDS : self::MAX_FOREIGN_RETRY_AFTER);
         match (true) {
             $status === 422, $status >= 200 && $status < 300 && $isMothtrap => null,
@@ -284,28 +323,19 @@ final class HttpTransport implements TransportInterface
     }
 
     /**
-     * Starts an outage pause and stops the flush. It writes one log line for
-     * each pause, also when many processes fail at the same time.
+     * Starts an outage pause and stops the flush. The processes that fail at
+     * the same time write one log line together.
      */
     private function pause(string $cause, float $retryAfter = 0.0): void
     {
         $this->failed = $this->stopped = true;
         if (! $this->canPause) {
-            $this->logger->error(sprintf('The send to %s failed: %s.', $this->host(), $cause));
+            $this->logger->error(sprintf('The send to %s failed: %s.', $this->options->host(), $cause));
 
             return;
         }
-        $seconds = $this->state->startPause($retryAfter);
-        if ($seconds !== null) {
-            $this->logger->write(sprintf('Outage pause of %d seconds for %s: %s. Until the end of the pause, the SDK sends nothing and drops the events.', (int) ceil($seconds), $this->host(), $cause));
-        }
-    }
-
-    private function host(): string
-    {
-        $host = parse_url((string) $this->options->url, PHP_URL_HOST);
-
-        return is_string($host) ? $host : 'the server';
+        $seconds = $this->state->startPause($retryAfter, $cause);
+        $this->report = fn(int $lost) => $this->losses->pause($seconds, $cause, $lost);
     }
 
     /**
@@ -327,8 +357,9 @@ final class HttpTransport implements TransportInterface
     private function turnOff(int $status, string $code, ?string $message): void
     {
         $this->stopped = true;
-        $this->state->disable($code);
-        $this->logger->error(self::turnOffMessage($status, $code, $message));
+        $first = $this->state->disable($code);
+        $text = self::turnOffMessage($this->options->host(), $status, $code, $message);
+        $this->report = fn(int $lost) => $this->losses->turnOff($first, $text, $lost);
     }
 
     /**
@@ -341,6 +372,7 @@ final class HttpTransport implements TransportInterface
         if (! $hasLimits) {
             $this->state->block([], max(1.0, $retryAfter ?? 60.0));
         }
+        $this->report = $this->losses->rateLimit(...);
     }
 
     /**
@@ -362,7 +394,7 @@ final class HttpTransport implements TransportInterface
 
         $protocol = $response->header('mothtrap-protocol') ?? $response->header('rustybar-protocol');
 
-        return new SendResult($response->status, $code, $message, $items, $projectId, $ids, 1, $protocol, $seconds);
+        return new SendResult($response->status, $code, $message, $items, $projectId, $ids, $protocol, $seconds);
     }
 
     /**
@@ -396,7 +428,7 @@ final class HttpTransport implements TransportInterface
         return null;
     }
 
-    private static function turnOffMessage(int $status, string $code, ?string $message): string
+    private static function turnOffMessage(string $host, int $status, string $code, ?string $message): string
     {
         $fix = match ($code) {
             'missing_key', 'malformed_key' => 'Set the key option (MOTHTRAP_KEY) to the server key of the project. A server key starts with mts_, or with rbs_ for a key from before the rename.',
@@ -409,7 +441,8 @@ final class HttpTransport implements TransportInterface
         };
 
         return sprintf(
-            'The server refused the batch with %d %s%s. The SDK sends nothing more for 10 minutes. %s',
+            'The server %s refused the batch with %d %s%s. The SDK sends nothing more for 10 minutes. %s',
+            $host,
             $status,
             $code,
             $message !== null ? ' (' . $message . ')' : '',

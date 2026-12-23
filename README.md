@@ -54,21 +54,22 @@ try {
     $payments->charge($order);
 } catch (Throwable $exception) {
     Mothtrap::captureException($exception);
+
+    // The changes of this scope apply only to the events in the callback.
+    Mothtrap::withScope(function (Scope $scope) use ($order): void {
+        $scope->setFingerprint(['payments', '{{ default }}']);
+        Mothtrap::captureMessage('The payment of order {order} failed', Level::Error, ['order' => $order->id]);
+    });
 }
 
 Mothtrap::captureMessage('Order {order} failed', Level::Warning, ['order' => $order->id]);
 
 Mothtrap::addBreadcrumb('Cart loaded', 'app');
 
-Mothtrap::configureScope(function (Scope $scope): void {
+Mothtrap::configureScope(function (Scope $scope) use ($user): void {
     $scope->setUser(['id' => $user->id]);
     $scope->setTag('tenant', 'acme');
     $scope->setContext('order', ['id' => 7]);
-});
-
-Mothtrap::withScope(function (Scope $scope) use ($exception): void {
-    $scope->setFingerprint(['payments', '{{ default }}']);
-    Mothtrap::captureException($exception);
 });
 ```
 
@@ -150,6 +151,7 @@ With no `.git` folder and no variable, both methods return `null`. Then the depl
 |---|---|
 | `browser_key` | The key starts with `mtp_` or `rbp_`. Only a server key can send a deploy. The SDK sends no request. |
 | `missing_url_or_key`, `invalid_url` | The SDK has no URL or no key, or the URL is not valid. The SDK sends no request. |
+| `malformed_key` | The key has a space or a control character inside, so the SDK sends no request. Or the server refused the form of the key. |
 | `sdk_disabled` | The option `enabled` is `false`. |
 | `unsupported_item_type` | The server is older than v0.6.0. The message gives the protocol of the server. |
 | `item_type_not_allowed` | The server refused the key for deploys. |
@@ -181,7 +183,7 @@ The SDK sends the header `Mothtrap-Protocol: 1.1`. It reads the rate limits from
 | Option | Default | Effect |
 |---|---|---|
 | `url` | `MOTHTRAP_URL` | The base URL of the Mothtrap server. It must start with `https://`. The SDK accepts `http://` only for an internal host (see [HTTPS and internal hosts](#https-and-internal-hosts)). A URL with a user name or a password is not valid. If the URL is not valid, the SDK logs one error and sends nothing. |
-| `key` | `MOTHTRAP_KEY` | The server key of the project (`mts_...`). A key from before the rename starts with `rbs_` and stays valid. `var_dump()`, `print_r()`, `dd()` and `json_encode()` of the options show `[Filtered]` in place of the key. `var_export()` shows the key, so do not use it on the options. |
+| `key` | `MOTHTRAP_KEY` | The server key of the project (`mts_...`). A key from before the rename starts with `rbs_` and stays valid. `var_dump()`, `print_r()`, `dd()` and `json_encode()` of the options show `[Filtered]` in place of the key. `var_export()` shows the key, so do not use it on the options. If the key has a space or a control character inside, the SDK logs one error and sends nothing. |
 | `enabled` | `true` | `false` turns off all sends. Use it in tests. |
 | `environment` | `MOTHTRAP_ENVIRONMENT`, else `production` | The environment of the events. |
 | `release` | `MOTHTRAP_RELEASE`, else the commit of `.git/HEAD` | The release of the events. The SDK reads the git files and runs no command. |
@@ -215,8 +217,8 @@ The SDK sends the header `Mothtrap-Protocol: 1.1`. It reads the rate limits from
 | `register_error_handlers` | `true` | Registers the three PHP handlers. |
 | `error_types` | `E_ALL` | The PHP errors that the error handler reads. |
 | `capture_error_types` | `0` | The PHP errors that become events. The other errors become breadcrumbs. |
-| `flush_after_response` | `true` | Under PHP-FPM, ends the response before the send. It has no effect in other servers, in the CLI and in queue workers. |
-| `logger` | `error_log()` | `fn (string $message): void`. The SDK logs its own problems here, one time for each message. In a web server, a setup problem such as a missing key is in the log one time in an hour. Do not use a logger that sends its lines to Mothtrap. |
+| `flush_after_response` | `true` | Closes the PHP session before the send at the end of the process. Under PHP-FPM, it also ends the response before the send. See [A web request](#a-web-request). |
+| `logger` | `error_log()` | `fn (string $message): void`. The SDK logs its own problems here (see [The log lines](#the-log-lines)). Under PHP-FPM, use a logger that writes to a file. A logger that calls `error_log()` or writes to `php://stderr` can lose its lines after the response. Do not use a logger that sends its lines to Mothtrap. |
 | `transport` | the HTTP transport | A `TransportInterface`. `MemoryTransport` keeps the events for the tests of an app. |
 | `state_store` | a folder in the temporary folder | A `StateStoreInterface` for the outage pause, the turn-off state and the rate limits (see [The state store](#the-state-store)). With the option `transport`, the default is the memory of the process. The key names in the store have a hash of the URL and the key, so two apps on one store do not share the state. |
 
@@ -293,17 +295,39 @@ The events of an outage are lost. The SDK keeps no copy on the disk.
 | A `2xx` or a `3xx` with no Mothtrap body, for example the page of a proxy | Starts a pause. The SDK does not follow a redirect. |
 | `401`, `403`, `404`, `405` with no Mothtrap error code | Starts a pause. |
 | `401`, `403`, `404`, `405` with a Mothtrap error code | Turns off the SDK for 10 minutes and logs one error. |
-| `429` | Drops the new events of the blocked types until the end of `Mothtrap-Rate-Limits` or `Retry-After`. With no valid time, the block is 60 seconds. |
+| `429` | Drops the new events of the blocked types until the end of `Mothtrap-Rate-Limits` or `Retry-After`, 1 day at most. With no valid time, the block is 60 seconds. Logs one line. |
 | `413` | Splits the batch in two halves one time. The halves share the 2 seconds of the flush. |
 | `400`, `415` | Drops the batch and logs one error. |
 
 If a failed answer has a `Retry-After` that is longer than the pause, the pause has that length. The maximum is 1 hour, or 1 day when the answer has a Mothtrap error code. The SDK reads 64 KiB at most of an answer.
 
-The SDK writes one line when a pause starts. It writes one line with the number of dropped events when the server accepts events again. `Client::deploy()` ignores the pause, because a person waits for the result.
+When a pause ends, a process can have events from before the pause in its buffer. The SDK drops these events. Thus the server does not get all the old events at the moment that it works again.
+
+`Client::deploy()` ignores the pause, because a person waits for the result.
+
+### The log lines
+
+The SDK never writes one line for each lost event. It writes these lines:
+
+| Moment | Line | Written by |
+|---|---|---|
+| A pause, a turn-off or a rate limit starts | The host, the cause, the length and the number of events that this send lost | One process of all |
+| The first dropped event of a worker or a command | The host, the cause, the end of the wait, and that this process drops its events | Each worker and each command |
+| A worker sends events again | The number of events that this process dropped | Each worker that dropped events |
+| A worker or a command ends | The number of events that this process dropped | Each worker and each command that dropped more than one event |
+| The buffer is full | The limits. After the next send, the number of events that this process dropped | Each worker and each command. The web requests write only the limits, one time in an hour |
+
+No line has the number of events that all the processes lost together. A web request does not write a line for the events that it drops in a pause. Thus the line of the start is the only line of an outage that only web requests see.
+
+**PHP-FPM.** The SDK sends after the end of the response. With the default settings of PHP-FPM, `error_log()` writes to the web server through the response, so a line after the end of the response is lost. The SDK keeps such a line in the state store, and the next request writes it to the error log of the web server. The line has the time of the problem at its end. To see the line at once, set a log file in the pool:
+
+```ini
+php_admin_value[error_log] = /var/log/php/app.log
+```
 
 ### The state store
 
-In PHP-FPM, each request starts with no memory of the last one. Thus the processes share the pause through a store. The default store is the folder `mothtrap-<user id>` in the temporary folder of the system. Its files have no event and no key.
+In PHP-FPM, each request starts with no memory of the last one. Thus the processes share the pause through a store. The default store is the folder `mothtrap-<user id>` in the temporary folder of the system. Its files have no event and no key. They can have a log line of the SDK (see [The log lines](#the-log-lines)).
 
 - The SDK uses the folder only when the user of the process owns it and no other user can open it. A symlink is not valid.
 - If the store has a fault or is slow, each process keeps the pause in its own memory. The app sees no error. Under PHP-FPM, each request can then use the 2 seconds.
@@ -314,14 +338,36 @@ To use another store, for example Redis, set `state_store` to a `StateStoreInter
 
 ### Queue workers and other long-running processes
 
-In the `worker` mode, the SDK sends when the buffer has 50 events or 1 MiB, or when its first event is 5 seconds old. This send can run in the middle of a job. A queue integration can move it to a safe moment:
+In the `worker` mode, the SDK looks at the buffer at each new event. It sends when the buffer has 50 events or 1 MiB, or when its first event is 5 seconds old. A lower `max_buffer_items` or `max_buffer_bytes` also lowers these limits.
+
+The SDK has no timer. If no new event comes, the events stay in the buffer until the process ends. Thus a daemon must call `flush()` when it is idle:
 
 ```php
-$client->holdAutoFlush();     // Before the job. The SDK keeps the events in the buffer.
-$job->run();
-$client->releaseAutoFlush();  // After the job.
-$client->flush();             // When the queue has removed the job.
+while (true) {
+    $message = $queue->next(timeout: 5);
+    if ($message === null) {
+        Mothtrap::flush();
+
+        continue;
+    }
+    $handler->handle($message);
+}
 ```
+
+The automatic send can run in the middle of a job. A queue integration can move it to a safe moment:
+
+```php
+$client->holdAutoFlush();         // The SDK keeps the events in the buffer.
+try {
+    $job->run();
+} finally {
+    $client->releaseAutoFlush();  // Also after a job that throws.
+}
+$queue->remove($job);
+$client->flush();                 // No job waits for this send.
+```
+
+Always release the hold in a `finally` block. Without the release, the automatic send stays off, and the SDK sends only at `flush()` and at the end of the process.
 
 The buffer keeps its limits during the hold. When it is full, the SDK drops the new events. After a fork, the child process does not send the events of its parent.
 
@@ -329,18 +375,20 @@ The buffer keeps its limits during the hold. When it is full, the SDK drops the 
 
 At the end of a request with events, the SDK first writes and closes the PHP session. Thus the next request of the same user does not wait for the session lock. Under PHP-FPM, it then ends the response with `fastcgi_finish_request()`. The worker stays busy during the send, but the user has the page. In another web server, the user waits for the send.
 
+PHP runs the destructors of the last objects after the SDK. If a destructor writes to `$_SESSION`, that value is lost in a request with events, because the session is closed. PHP cannot open a session again after the response. If your app needs these values, set `flush_after_response` to `false`. Then the SDK does not close the session and does not end the response, and the user waits for the send.
+
 ### A DNS server that does not answer
 
 With PHP 8.3 or later, `ext-curl` and libcurl 7.87 or later, a DNS server with no answer costs 1 second. PHP has no option for this limit in the other cases:
 
-- **PHP 8.2, or an older libcurl.** The flush returns after 1 second and the pause starts. The process then waits for the lookup one time, at its end or at its next send.
+- **PHP 8.2, or an older libcurl.** The pause starts after 1 second. The process then waits until the lookup ends. In a web server, it waits at the end of the request, after the response of PHP-FPM. A worker or a command waits at once, so that it can fork later.
 - **No `ext-curl`.** The flush waits for the lookup.
 
-The time limit of the lookup is in `/etc/resolv.conf`. By default, it is 10 seconds for one DNS server and more for two servers. This wait occurs one time for each pause and for each process that was sending, not for each request. To make it shorter, set `options timeout:1 attempts:1` in `/etc/resolv.conf`.
+The time limit of the lookup is in `/etc/resolv.conf`. By default, the wait is about 10 seconds for one DNS server and more for two servers. This wait occurs one time for each pause and for each process that was sending, not for each request. To make it shorter, set `options timeout:1 attempts:1` in `/etc/resolv.conf`.
 
 ## Troubleshooting
 
-The SDK logs one line for each problem, with the prefix `[mothtrap]`.
+The SDK logs its problems with the prefix `[mothtrap]`. Under PHP-FPM, a line can come with the next request (see [The log lines](#the-log-lines)). In a web server, a setup problem such as a missing key is in the log one time in an hour.
 
 | Error code | Cause | Fix |
 |---|---|---|
@@ -351,8 +399,10 @@ The SDK logs one line for each problem, with the prefix `[mothtrap]`.
 | `server_key_in_browser` | The request had an `Origin` header. | A PHP app does not send `Origin`. Look for a proxy that adds it. |
 | `unknown_version`, or a `404` with no Mothtrap error code | The server is older than v0.4.0, or the URL is wrong. | Upgrade Mothtrap, or correct `MOTHTRAP_URL`. |
 | "Outage pause of 60 seconds for ..." | The server was down, slow, or behind a proxy that gave its own answer. The line has the cause. | Correct the cause. The SDK sends again after the pause (see [When Mothtrap is down](#when-mothtrap-is-down)). |
+| "This process drops its events for ..." | A worker or a command had an event during a pause, a turn-off or a rate limit. The line has the cause and the end of the wait. | Correct the cause. The next run after the end of the wait sends again. |
+| "Rate limit of ..." | The key is over its limit. | Raise the limit of the key, or lower `sample_rate`. |
+| "The key has a space or a control character" | The value of `MOTHTRAP_KEY` has a line break or a space inside. | Copy the server key again. |
 | "The buffer is full" | The process made more events than `max_buffer_items` or `max_buffer_bytes` before a send. | Call `Mothtrap::flush()` more often, or raise the limit. |
-| `rate_limited` | The key is over its limit. | Raise the limit of the key, or lower `sample_rate`. |
 | "The URL must start with https://" | `MOTHTRAP_URL` uses `http://` for a host that is not internal. | Use `https://`, or an internal host name (see [HTTPS and internal hosts](#https-and-internal-hosts)). |
 | "The URL has user info" | `MOTHTRAP_URL` has a user name or a password. | Remove them from the URL. |
 

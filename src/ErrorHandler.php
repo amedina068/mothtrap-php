@@ -61,16 +61,17 @@ final class ErrorHandler
         register_shutdown_function(static function () use ($client): void {
             // A second shutdown function runs after the shutdown functions of
             // the app, so the SDK sends after them.
-            register_shutdown_function(static function () use ($client): void {
-                self::finishResponse($client);
-                $client->flush();
-            });
+            register_shutdown_function(static fn() => self::finish($client));
         });
     }
 
     public function handleException(Throwable $exception): void
     {
+        // The app handles its crash before the SDK opens a connection. The
+        // shutdown handler sends the event.
+        $this->client->holdAutoFlush();
         $this->client->captureException($exception, ['type' => 'php.exception_handler', 'handled' => false]);
+        $this->client->releaseAutoFlush();
         $previous = $this->previousExceptionHandler;
         if ($previous !== null) {
             $previous($exception);
@@ -130,10 +131,14 @@ final class ErrorHandler
         }
         // Send after the shutdown functions of the app.
         $client = $this->client;
-        register_shutdown_function(static function () use ($client): void {
-            self::finishResponse($client);
-            $client->flush();
-        });
+        register_shutdown_function(static fn() => self::finish($client));
+    }
+
+    private static function finish(Client $client): void
+    {
+        self::finishResponse($client);
+        $client->flush();
+        $client->end();
     }
 
     /**
@@ -141,10 +146,14 @@ final class ErrorHandler
      * the session until the end of the script, and the next request of the
      * same user waits for this lock. So the SDK writes and closes the session
      * first. With no event to send, it changes nothing.
+     *
+     * PHP runs the destructors of the last objects after this function, and
+     * a value that a destructor puts into $_SESSION is then lost. An app that
+     * does this sets flush_after_response to false.
      */
     private static function finishResponse(Client $client): void
     {
-        if ($client->pending() === 0) {
+        if ($client->pending() === 0 || ! $client->options->flushAfterResponse) {
             return;
         }
         try {
@@ -155,7 +164,7 @@ final class ErrorHandler
             // The session handler of the app failed. PHP writes the session
             // again at the end of the script.
         }
-        if ($client->options->flushAfterResponse && PHP_SAPI === 'fpm-fcgi' && function_exists('fastcgi_finish_request')) {
+        if (PHP_SAPI === 'fpm-fcgi' && function_exists('fastcgi_finish_request')) {
             fastcgi_finish_request();
         }
     }

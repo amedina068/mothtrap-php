@@ -26,9 +26,14 @@ final class FileStateStore implements AtomicStateStoreInterface
 {
     private const MAX_FILE_BYTES = 64 * 1024;
 
-    private readonly string $parent;
+    /** The type bits of a file mode, and the types that the store uses. */
+    private const TYPE = 0o170000;
 
-    private ?string $directory = null;
+    private const FOLDER = 0o040000;
+
+    private const REGULAR = 0o100000;
+
+    private readonly string $parent;
 
     /**
      * @param  string|null  $parent  The folder that gets the folder of the store. The default is the temporary folder of the system.
@@ -48,7 +53,7 @@ final class FileStateStore implements AtomicStateStoreInterface
     public function set(string $key, mixed $value, int $ttlSeconds): void
     {
         $path = $this->path($key);
-        $temporary = $this->write($value, $ttlSeconds);
+        $temporary = $this->write(dirname($path), $value, $ttlSeconds);
         if (! @rename($temporary, $path)) {
             @unlink($temporary);
             throw $this->failure('cannot rename a file');
@@ -66,10 +71,7 @@ final class FileStateStore implements AtomicStateStoreInterface
         if ($this->read($path)[1] >= Time::now()) {
             return false;
         }
-        $lock = @fopen($this->directory() . '/lock', 'c');
-        if ($lock === false) {
-            throw $this->failure('cannot open the lock');
-        }
+        $lock = $this->openLock(dirname($path) . '/lock');
         try {
             if (! flock($lock, LOCK_EX | LOCK_NB) || $this->read($path)[1] >= Time::now()) {
                 return false;
@@ -82,6 +84,36 @@ final class FileStateStore implements AtomicStateStoreInterface
         }
     }
 
+    /**
+     * Opens the lock file. fopen() waits with no end for a FIFO, and it can
+     * make a file in another folder through a symlink. So the store looks at
+     * the name first. Only the user of this process can change the name after
+     * that, because the folder is private.
+     *
+     * @return resource
+     */
+    private function openLock(string $path)
+    {
+        clearstatcache(true, $path);
+        $lock = @lstat($path) === false || $this->isRegularFile($path) ? @fopen($path, 'c') : false;
+        if ($lock === false) {
+            throw $this->failure('cannot open the lock');
+        }
+
+        return $lock;
+    }
+
+    /**
+     * False for a symlink, a FIFO, a device and a missing file.
+     */
+    private function isRegularFile(string $path): bool
+    {
+        clearstatcache(true, $path);
+        $stat = @lstat($path);
+
+        return $stat !== false && ($stat['mode'] & self::TYPE) === self::REGULAR;
+    }
+
     private function path(string $key): string
     {
         return $this->directory() . '/' . sha1($key) . '.json';
@@ -92,8 +124,7 @@ final class FileStateStore implements AtomicStateStoreInterface
      */
     private function read(string $path): array
     {
-        clearstatcache(true, $path);
-        $text = is_file($path) ? @file_get_contents($path, false, null, 0, self::MAX_FILE_BYTES) : false;
+        $text = $this->isRegularFile($path) ? @file_get_contents($path, false, null, 0, self::MAX_FILE_BYTES) : false;
         $data = $text === false ? null : json_decode($text, true);
         if (! is_array($data) || ! is_numeric($data['until'] ?? null)) {
             return [null, 0.0];
@@ -105,20 +136,12 @@ final class FileStateStore implements AtomicStateStoreInterface
     /**
      * Writes a file with a random name. Returns its path.
      */
-    private function write(mixed $value, int $ttlSeconds): string
+    private function write(string $directory, mixed $value, int $ttlSeconds): string
     {
-        $directory = $this->directory();
         $this->removeOldFiles($directory);
         $until = Time::now() + $ttlSeconds;
         $text = json_encode(['until' => $until, 'value' => $value], JSON_THROW_ON_ERROR);
-        $path = $directory . '/' . bin2hex(random_bytes(16)) . '.tmp';
-        $file = @fopen($path, 'x');
-        if ($file === false) {
-            // A cleaner of the temporary folder can remove the folder. The
-            // next call makes it again.
-            $this->directory = null;
-            throw $this->failure('cannot make a file');
-        }
+        [$file, $path] = $this->newFile($directory);
         $written = @fwrite($file, $text);
         fclose($file);
         if ($written !== strlen($text)) {
@@ -129,6 +152,23 @@ final class FileStateStore implements AtomicStateStoreInterface
         @touch($path, (int) ceil($until));
 
         return $path;
+    }
+
+    /**
+     * Makes an empty file with a random name. The mode x fails when the name
+     * exists, also as a symlink.
+     *
+     * @return array{0: resource, 1: string}
+     */
+    private function newFile(string $directory): array
+    {
+        $path = $directory . '/' . bin2hex(random_bytes(16)) . '.tmp';
+        $file = @fopen($path, 'x');
+        if ($file === false) {
+            throw $this->failure('cannot make a file');
+        }
+
+        return [$file, $path];
     }
 
     /**
@@ -146,14 +186,16 @@ final class FileStateStore implements AtomicStateStoreInterface
         }
     }
 
+    /**
+     * Each call does the checks again. A cleaner of the temporary folder can
+     * remove the folder, and then another user can make it.
+     */
     private function directory(): string
     {
-        if ($this->directory !== null) {
-            return $this->directory;
-        }
         $user = $this->userId();
         // In a folder that all users can write, only the sticky bit stops
         // another user from the rename of our folder.
+        clearstatcache(true, $this->parent);
         $mode = @fileperms($this->parent);
         if ($mode === false || ($mode & 0o1002) === 0o0002) {
             throw $this->failure('the folder ' . $this->parent . ' is not safe');
@@ -166,11 +208,11 @@ final class FileStateStore implements AtomicStateStoreInterface
         }
         // lstat() reads the link itself, so a symlink is not a folder here.
         $stat = @lstat($directory);
-        if ($stat === false || ($stat['mode'] & 0o170000) !== 0o040000 || $stat['uid'] !== $user || ($stat['mode'] & 0o077) !== 0) {
+        if ($stat === false || ($stat['mode'] & self::TYPE) !== self::FOLDER || $stat['uid'] !== $user || ($stat['mode'] & 0o077) !== 0) {
             throw $this->failure('the folder ' . $directory . ' is not a private folder of this user');
         }
 
-        return $this->directory = $directory;
+        return $directory;
     }
 
     /**

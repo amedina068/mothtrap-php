@@ -156,35 +156,13 @@ final class Scrubber
     }
 
     /**
-     * Applies the key rules and the card rule, at all depths. It does not
-     * apply the text rules. scrubDeep() does.
-     */
-    public function scrub(mixed $value): mixed
-    {
-        if (is_string($value)) {
-            return $this->scrubCardNumbers($value);
-        }
-        if (! is_array($value)) {
-            return $value;
-        }
-        foreach ($value as $key => $item) {
-            if (is_string($key) && $this->isSensitive($key)) {
-                $value[$key] = self::FILTERED;
-
-                continue;
-            }
-            $value[$key] = $this->scrub($item);
-        }
-
-        return $value;
-    }
-
-    /**
-     * Scrubs a URL: the password of the user info, the token-like parts of
-     * the path and the query string. The fragment stays.
+     * Scrubs a URL: the card numbers in all its parts, the password of the
+     * user info, the token-like parts of the path and the query string. The
+     * other text of the fragment stays.
      */
     public function scrubUrl(string $url): string
     {
+        $url = $this->scrubCardNumbers($url);
         $fragment = '';
         $hash = strpos($url, '#');
         if ($hash !== false) {
@@ -283,6 +261,28 @@ final class Scrubber
         }
 
         return $value;
+    }
+
+    /**
+     * Does the work of scrubDeep(), but a text with one of these names gets
+     * the URL rules. The key rules win: the value of a sensitive key is
+     * always [Filtered].
+     *
+     * @param  array<mixed>  $values
+     * @param  list<string>  $urls  The names in lowercase.
+     * @return array<mixed>
+     */
+    public function scrubWithUrls(array $values, array $urls): array
+    {
+        foreach ($values as $key => $value) {
+            $values[$key] = match (true) {
+                is_string($key) && $this->isSensitive($key) => self::FILTERED,
+                is_string($value) && in_array(strtolower((string) $key), $urls, true) => $this->scrubUrl($value),
+                default => $this->scrubDeep($value),
+            };
+        }
+
+        return $values;
     }
 
     /**

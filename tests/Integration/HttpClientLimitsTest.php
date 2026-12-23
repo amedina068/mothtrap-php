@@ -4,12 +4,16 @@ declare(strict_types=1);
 
 namespace Mothtrap\Tests\Integration;
 
+use Mothtrap\Client;
 use Mothtrap\Http\CurlClient;
 use Mothtrap\Http\HttpClientInterface;
 use Mothtrap\Http\HttpResponse;
 use Mothtrap\Http\NetworkException;
 use Mothtrap\Http\StreamClient;
+use Mothtrap\Options;
+use Mothtrap\Transport\MemoryStateStore;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -117,6 +121,34 @@ final class HttpClientLimitsTest extends TestCase
         } catch (NetworkException) {
             self::assertLessThan(2.5, microtime(true) - $started);
         }
+    }
+
+    #[RequiresPhpExtension('curl')]
+    #[RequiresPhpExtension('pcntl')]
+    #[RequiresPhpExtension('posix')]
+    public function test_a_process_can_fork_after_a_failed_request(): void
+    {
+        $script = dirname(__DIR__) . '/Fixtures/fork-after-failure.php';
+
+        self::assertSame("network_error\nthe child ended\n", shell_exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($script) . ' http://127.0.0.1:1'));
+    }
+
+    #[RequiresPhpExtension('curl')]
+    public function test_a_process_that_can_fork_does_not_keep_a_curl_handle(): void
+    {
+        $http = new CurlClient(false);
+        $client = new Client(new Options([
+            'url' => 'http://127.0.0.1:1',
+            'key' => 'mts_0123456789abcdef0123456789abcdef',
+            'http_client' => $http,
+            'state_store' => new MemoryStateStore(),
+            'release' => null,
+            'logger' => static fn(string $message) => null,
+        ]));
+        $client->captureMessage('x');
+        self::assertSame('network_error', $client->flush()[0]->code);
+
+        self::assertNull((new \ReflectionProperty($http, 'kept'))->getValue($http));
     }
 
     /**

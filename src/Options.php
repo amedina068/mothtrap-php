@@ -255,6 +255,28 @@ final class Options implements \JsonSerializable
     }
 
     /**
+     * Returns why the SDK must not use the key, or null when it can. A line
+     * break in the key adds a header to the request. The text does not have
+     * the key.
+     */
+    public function keyProblem(): ?string
+    {
+        return $this->key !== null && preg_match('/[\x00-\x20\x7f]/', $this->key) === 1
+            ? 'The key has a space or a control character, for example a line break. Copy the server key again.'
+            : null;
+    }
+
+    /**
+     * The host of the URL, for a log line. The other parts can have a secret.
+     */
+    public function host(): string
+    {
+        $host = parse_url((string) $this->url, PHP_URL_HOST);
+
+        return is_string($host) ? $host : 'the server';
+    }
+
+    /**
      * Returns why the SDK must not send to the URL, or null when the URL is
      * safe. The URL must start with https://, or with http:// for an
      * internal host (see isInternalHost()). The URL must have no user info
@@ -381,7 +403,16 @@ final class Options implements \JsonSerializable
             return $this->mode;
         }
 
-        return in_array(PHP_SAPI, ['cli', 'phpdbg', 'embed'], true) ? 'worker' : 'request';
+        return Sapi::isCli() ? 'worker' : 'request';
+    }
+
+    /**
+     * True for a worker and for a command. Such a process has its own output,
+     * and a person reads it.
+     */
+    public function isLongProcess(): bool
+    {
+        return $this->effectiveMode() === 'worker' || Sapi::isCli();
     }
 
     /**

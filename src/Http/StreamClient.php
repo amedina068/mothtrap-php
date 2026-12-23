@@ -134,23 +134,20 @@ final class StreamClient implements HttpClientInterface
             }
         }
 
-        $chunked = strtolower($headers['transfer-encoding'] ?? '') === 'chunked';
-        $length = isset($headers['content-length']) && preg_match('/^\d{1,15}$/D', $headers['content-length']) === 1 ? (int) $headers['content-length'] : PHP_INT_MAX;
-        while (true) {
-            [$result, $complete] = $chunked ? self::decodeChunks($data) : [substr($data, 0, $length), strlen($data) >= $length];
+        $decoder = strtolower($headers['transfer-encoding'] ?? '') === 'chunked' ? new ChunkDecoder() : null;
+        $length = $decoder === null && isset($headers['content-length']) && preg_match('/^\d{1,15}$/D', $headers['content-length']) === 1 ? (int) $headers['content-length'] : PHP_INT_MAX;
+        $body = '';
+        $received = 0;
+        do {
+            $received += strlen($data);
+            $body .= $decoder === null ? $data : $decoder->decode($data);
+            $complete = $decoder === null ? strlen($body) >= $length : $decoder->complete;
+            $body = substr($body, 0, $length);
             // Very small chunks have more bytes for their sizes than for the body.
-            $truncated = strlen($result) > HttpResponse::MAX_BODY_BYTES || (! $complete && strlen($data) > 4 * HttpResponse::MAX_BODY_BYTES);
-            if ($complete || $truncated) {
-                break;
-            }
-            $chunk = $this->readSome($socket, $deadline);
-            if ($chunk === null) {
-                break;
-            }
-            $data .= $chunk;
-        }
+            $truncated = strlen($body) > HttpResponse::MAX_BODY_BYTES || (! $complete && $received > 4 * HttpResponse::MAX_BODY_BYTES);
+        } while (! $complete && ! $truncated && ($data = $this->readSome($socket, $deadline)) !== null);
 
-        return new HttpResponse($status, $headers, substr($result, 0, HttpResponse::MAX_BODY_BYTES), $truncated);
+        return new HttpResponse($status, $headers, substr($body, 0, HttpResponse::MAX_BODY_BYTES), $truncated);
     }
 
     /**
@@ -171,32 +168,6 @@ final class StreamClient implements HttpClientInterface
         }
 
         return [(int) $match[1], $headers];
-    }
-
-    /**
-     * @return array{0: string, 1: bool} The decoded body, and true when the last chunk is there.
-     */
-    private static function decodeChunks(string $data): array
-    {
-        $body = '';
-        $position = 0;
-        while (($end = strpos($data, "\r\n", $position)) !== false) {
-            $size = strtolower(trim(explode(';', substr($data, $position, $end - $position), 2)[0]));
-            if (preg_match('/^[0-9a-f]{1,8}$/D', $size) !== 1) {
-                return [$body, true];
-            }
-            $size = (int) hexdec($size);
-            if ($size === 0) {
-                return [$body, true];
-            }
-            $body .= substr($data, $end + 2, $size);
-            $position = $end + 2 + $size + 2;
-            if ($position > strlen($data)) {
-                break;
-            }
-        }
-
-        return [$body, false];
     }
 
     /**

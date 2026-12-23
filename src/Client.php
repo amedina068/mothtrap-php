@@ -10,6 +10,7 @@ use Mothtrap\Event\EventFactory;
 use Mothtrap\Event\RequestCollector;
 use Mothtrap\Transport\FileStateStore;
 use Mothtrap\Transport\HttpTransport;
+use Mothtrap\Transport\LossLog;
 use Mothtrap\Transport\MemoryStateStore;
 use Mothtrap\Transport\NullTransport;
 use Mothtrap\Transport\SendResult;
@@ -45,6 +46,8 @@ final class Client
 
     private readonly SendState $state;
 
+    private readonly LossLog $losses;
+
     private Scope $scope;
 
     /** @var list<Scope> */
@@ -58,6 +61,9 @@ final class Client
 
     /** @var list<array{type: string, id: string, data: array<mixed>}> */
     private array $buffer = [];
+
+    /** @var list<float> The Unix time of each item of the buffer. */
+    private array $bufferTimes = [];
 
     private int $bufferBytes = 0;
 
@@ -84,26 +90,27 @@ final class Client
     /** The process that filled the buffer. */
     private int $processId;
 
-    /** The dropped events that the log already has. */
-    private int $reportedDrops = 0;
-
     public function __construct(public readonly Options $options)
     {
         $this->processId = (int) getmypid();
-        $this->logger = new SdkLogger($options->logger, $options->effectiveMode() === 'request' ? new FileStateStore() : null);
-        foreach ($options->deprecatedEnv as $name) {
-            $this->logger->setup($name . ' is deprecated. Rename it to MOTHTRAP_' . substr($name, strlen('RUSTYBAR_')) . '.');
-        }
         // Two apps that share one cache must not share the state (audit P11).
         $namespace = $options->url !== null && $options->key !== null ? sha1($options->url . '|' . $options->key) : '';
         // The transport of an app, for example MemoryTransport, has no outage.
         $store = $options->stateStore ?? ($options->transport !== null ? new MemoryStateStore() : new FileStateStore());
         $this->state = new SendState($store, $namespace, $options->outagePause);
+        // Without a URL or a key, the folder of the app names the app.
+        $this->logger = new SdkLogger($options->logger, Sapi::isCli() ? null : $this->state, $options->projectRoot ?? (string) getcwd());
+        $this->logger->hideKeyOf($options);
+        $this->losses = new LossLog($this->state, $this->logger, $options->host(), $options->isLongProcess());
+        foreach ($options->deprecatedEnv as $name) {
+            $this->logger->setup($name . ' is deprecated. Rename it to MOTHTRAP_' . substr($name, strlen('RUSTYBAR_')) . '.');
+        }
         $this->events = new EventFactory($options);
         $this->scrubber = new Scrubber($options->scrubFields);
         $this->scope = new Scope($options->maxBreadcrumbs);
         $this->captured = new WeakMap();
         $this->transport = $this->makeTransport();
+        $this->logger->writeLateLines();
     }
 
     public function isEnabled(): bool
@@ -236,6 +243,8 @@ final class Client
      * queue integration calls it at the start of a job. So a send never uses
      * the time limit of the job. The buffer keeps its limits by count and by
      * bytes: when it is full, it drops new events. flush() still sends.
+     * Release the hold in a finally block. With no release, the automatic
+     * send stays off.
      *
      * The calls can be nested, for example for a sync job inside a job.
      */
@@ -353,18 +362,45 @@ final class Client
         if ($this->options->sampleRate < 1.0 && (mt_rand() / mt_getrandmax()) >= $this->options->sampleRate) {
             return false;
         }
+        if (! $this->state->mustDrop('event')) {
+            // This send can start a pause.
+            $this->sendFullBuffer(1);
+        }
         if ($this->state->mustDrop('event')) {
             $this->state->countDropped('event');
+            $this->losses->dropped('event');
 
             return false;
         }
-        if (count($this->buffer) >= $this->options->maxBufferItems || $this->bufferBytes >= $this->options->maxBufferBytes) {
+        if (! $this->hasRoom(1)) {
             $this->dropForFullBuffer();
 
             return false;
         }
 
         return true;
+    }
+
+    private function hasRoom(int $bytes): bool
+    {
+        return count($this->buffer) < $this->options->maxBufferItems && $this->bufferBytes + $bytes <= $this->options->maxBufferBytes;
+    }
+
+    /**
+     * Sends a buffer that has no room, when the automatic send is on. So a
+     * full buffer never stops the automatic send, for example after the
+     * release of a hold.
+     */
+    private function sendFullBuffer(int $bytes): void
+    {
+        if ($this->buffer !== [] && ! $this->hasRoom($bytes) && $this->sendsWhileItRuns()) {
+            $this->flush();
+        }
+    }
+
+    private function sendsWhileItRuns(): bool
+    {
+        return $this->holds === 0 && $this->options->effectiveMode() === 'worker';
     }
 
     /**
@@ -489,12 +525,18 @@ final class Client
      */
     private function sendBuffer(): array
     {
-        $items = $this->buffer;
+        $items = $this->withoutOldItems();
         $this->emptyBuffer();
+        if ($items === []) {
+            return [];
+        }
         $this->sending = true;
         try {
             $results = $this->transport->send($items, $this->sdk());
-            $this->reportDrops($results);
+            if ($results !== [] && $results[count($results) - 1]->ok()) {
+                $this->losses->accepted();
+            }
+            $this->losses->fullBuffer();
 
             return $results;
         } catch (Throwable $error) {
@@ -506,9 +548,50 @@ final class Client
         }
     }
 
+    /**
+     * Another process can start a pause while this process has events in its
+     * buffer. These events are old after the pause. If each process sends
+     * them, the server gets too many events at the moment that it works again.
+     *
+     * @return list<array{type: string, id: string, data: array<mixed>}>
+     */
+    private function withoutOldItems(): array
+    {
+        $pause = $this->state->lastPauseStart();
+        $items = [];
+        foreach ($this->buffer as $index => $item) {
+            if ($this->bufferTimes[$index] < $pause) {
+                $this->state->countDropped($item['type']);
+            } else {
+                $items[] = $item;
+            }
+        }
+        if (count($items) < count($this->buffer)) {
+            $this->losses->dropped('event');
+        }
+
+        return $items;
+    }
+
+    /**
+     * The process ends. A worker or a command that dropped events writes one
+     * line with their number. The shutdown handler calls it.
+     *
+     * @internal
+     */
+    public function end(): void
+    {
+        try {
+            $this->forgetParentProcess();
+            $this->losses->end();
+        } catch (Throwable) {
+        }
+    }
+
     private function emptyBuffer(): void
     {
         $this->buffer = [];
+        $this->bufferTimes = [];
         $this->bufferBytes = 0;
         $this->bufferSince = null;
     }
@@ -524,27 +607,13 @@ final class Client
             $this->processId = $processId;
             $this->busy = $this->sending = false;
             $this->emptyBuffer();
-        }
-    }
-
-    /**
-     * Writes one line when the server accepts events again, not one line for
-     * each dropped event.
-     *
-     * @param  list<SendResult>  $results
-     */
-    private function reportDrops(array $results): void
-    {
-        $drops = array_sum($this->state->dropped());
-        if ($drops > $this->reportedDrops && ! $this->state->isPaused() && $results !== [] && $results[count($results) - 1]->ok()) {
-            $this->logger->write(sprintf('The SDK sends events again. This process dropped %d events before.', $drops - $this->reportedDrops));
-            $this->reportedDrops = $drops;
+            $this->losses->forgetParentProcess();
         }
     }
 
     private function dropForFullBuffer(): void
     {
-        $this->state->countDropped('event');
+        $this->state->countFullBuffer('event');
         $this->logger->setup(sprintf(
             'The buffer is full (%d events or %d bytes), so the SDK drops new events until the next send. The options max_buffer_items and max_buffer_bytes change the limits.',
             $this->options->maxBufferItems,
@@ -574,6 +643,10 @@ final class Client
             if ($this->transport instanceof NullTransport) {
                 if ($this->options->url === null || $key === null) {
                     return DeployResult::refused('missing_url_or_key', 'The SDK has no URL or no key, so it sent no deploy. Set MOTHTRAP_URL and MOTHTRAP_KEY to the server URL and the server key of the project.');
+                }
+                $keyProblem = $this->options->keyProblem();
+                if ($keyProblem !== null) {
+                    return DeployResult::refused('malformed_key', $keyProblem . ' The SDK sent no deploy.');
                 }
                 $problem = Options::urlProblem($this->options->url);
 
@@ -934,11 +1007,9 @@ final class Client
     private function scrubBreadcrumb(array $crumb): array
     {
         if (isset($crumb['data'])) {
-            $url = is_array($crumb['data']) && is_string($crumb['data']['url'] ?? null) ? $this->scrubber->scrubUrl($crumb['data']['url']) : null;
-            $crumb['data'] = $this->scrubber->scrubDeep($crumb['data']);
-            if ($url !== null && is_array($crumb['data'])) {
-                $crumb['data']['url'] = $url;
-            }
+            $crumb['data'] = is_array($crumb['data'])
+                ? $this->scrubber->scrubWithUrls($crumb['data'], ['url'])
+                : $this->scrubber->scrubDeep($crumb['data']);
         }
         if (is_string($crumb['message'] ?? null)) {
             $crumb['message'] = $this->scrubber->scrubText($crumb['message']);
@@ -957,9 +1028,8 @@ final class Client
     {
         $scrubber = $this->scrubber;
         $event = EventArray::mapKey($event, 'request', static function (array $request) use ($scrubber): array {
-            $headers = is_array($request['headers'] ?? null) ? $request['headers'] : [];
             $form = false;
-            foreach ($headers as $name => $value) {
+            foreach (is_array($request['headers'] ?? null) ? $request['headers'] : [] as $name => $value) {
                 $lower = strtolower((string) $name);
                 if ($lower === 'content-type' && is_string($value)) {
                     $form = str_starts_with(strtolower(trim($value)), 'application/x-www-form-urlencoded');
@@ -972,16 +1042,9 @@ final class Client
                 $request[$field] = match (true) {
                     $field === 'query' && is_string($request[$field]) => $scrubber->scrubQueryString($request[$field]),
                     $field === 'body' && is_string($request[$field]) => $scrubber->scrubBody($request[$field], $form),
+                    $field === 'headers' && is_array($request[$field]) => $scrubber->scrubWithUrls($request[$field], ['referer', 'origin']),
                     default => $scrubber->scrubDeep($request[$field]),
                 };
-            }
-            if (is_array($request['headers'] ?? null)) {
-                // The URL rules read the text from before the text rules.
-                foreach ($headers as $name => $value) {
-                    if (is_string($value) && in_array(strtolower((string) $name), ['referer', 'origin'], true)) {
-                        $request['headers'][$name] = $scrubber->scrubUrl($value);
-                    }
-                }
             }
             if (is_string($request['url'] ?? null)) {
                 $request['url'] = $scrubber->scrubUrl($request['url']);
@@ -1134,17 +1197,20 @@ final class Client
     private function enqueue(array $item): bool
     {
         $size = strlen(self::encode($item['data']));
-        if ($this->bufferBytes + $size > $this->options->maxBufferBytes) {
+        $this->sendFullBuffer($size);
+        if (! $this->hasRoom($size)) {
             $this->dropForFullBuffer();
 
             return false;
         }
         $this->buffer[] = $item;
+        $this->bufferTimes[] = Time::now();
         $this->bufferBytes += $size;
         $this->bufferSince ??= Time::ticks();
-        if ($this->holds === 0 && $this->options->effectiveMode() === 'worker' && (
-            count($this->buffer) >= self::WORKER_MAX_ITEMS
-            || $this->bufferBytes >= self::WORKER_MAX_BYTES
+        // A send limit above the limit of the buffer has no effect.
+        if ($this->sendsWhileItRuns() && (
+            count($this->buffer) >= min(self::WORKER_MAX_ITEMS, $this->options->maxBufferItems)
+            || $this->bufferBytes >= min(self::WORKER_MAX_BYTES, $this->options->maxBufferBytes)
             || Time::ticks() - $this->bufferSince >= self::WORKER_MAX_SECONDS
         )) {
             $this->flush();
@@ -1172,6 +1238,12 @@ final class Client
 
             return new NullTransport();
         }
+        $problem = $this->options->keyProblem();
+        if ($problem !== null) {
+            $this->logger->setup($problem . ' The SDK is off.');
+
+            return new NullTransport();
+        }
         // mts_ and mtp_ are the key prefixes. rbs_ and rbp_ are the prefixes of
         // keys from before the rename, and the server still accepts them.
         if (! preg_match('/^(?:mt|rb)[sp]_[0-9a-f]{32}$/', $this->options->key)) {
@@ -1180,6 +1252,6 @@ final class Client
             $this->logger->setup('The key is a browser key (mtp_ or rbp_). A PHP app must use the server key (mts_ or rbs_).');
         }
 
-        return new HttpTransport($this->options, $this->state, $this->logger, $this->options->httpClient);
+        return new HttpTransport($this->options, $this->state, $this->logger, $this->options->httpClient, $this->losses);
     }
 }

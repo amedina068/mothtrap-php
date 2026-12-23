@@ -12,7 +12,9 @@ use Mothtrap\Tests\Support\TestClock;
 use Mothtrap\Time;
 use Mothtrap\Transport\MemoryStateStore;
 use Mothtrap\Transport\MemoryTransport;
+use Mothtrap\Transport\SendState;
 use Mothtrap\Transport\TransportInterface;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
 
@@ -117,6 +119,44 @@ final class BufferTest extends TestCase
             $client->captureMessage('x');
         }
         self::assertSame(0, $client->pending());
+    }
+
+    /**
+     * @return iterable<string, array{array<string, int>}>
+     */
+    public static function smallBuffers(): iterable
+    {
+        yield 'one item' => [['max_buffer_items' => 1]];
+        yield 'fewer items than one send' => [['max_buffer_items' => 20]];
+        yield 'fewer bytes than one send' => [['max_buffer_bytes' => 20_000]];
+    }
+
+    /**
+     * @param  array<string, int>  $options
+     */
+    #[DataProvider('smallBuffers')]
+    public function test_a_full_buffer_never_stops_the_automatic_send(array $options): void
+    {
+        $client = $this->client($options);
+        for ($i = 0; $i < 300; $i++) {
+            self::assertNotNull($client->captureMessage('x', fields: ['extra' => ['a' => str_repeat('a b ', 200)]]));
+        }
+        $client->flush();
+        self::assertCount(300, $this->transport->events());
+
+        // The same, when the buffer became full in a hold.
+        $client->holdAutoFlush();
+        for ($i = 0; $i < 300; $i++) {
+            $client->captureMessage('x', fields: ['extra' => ['a' => str_repeat('a b ', 200)]]);
+        }
+        self::assertCount(300, $this->transport->events());
+        $client->releaseAutoFlush();
+        for ($i = 0; $i < 300; $i++) {
+            self::assertNotNull($client->captureMessage('after the hold'));
+        }
+        $client->flush();
+        $after = array_filter($this->transport->events(), static fn(array $event): bool => $event['message']['formatted'] === 'after the hold');
+        self::assertCount(300, $after);
     }
 
     public function test_reset_ends_the_hold(): void
@@ -310,12 +350,12 @@ final class BufferTest extends TestCase
             $this->logged[] = $message;
         };
         for ($request = 0; $request < 10; $request++) {
-            (new SdkLogger($writer, $shared))->setup('The SDK has no URL.');
+            (new SdkLogger($writer, new SendState($shared)))->setup('The SDK has no URL.');
         }
         self::assertCount(1, $this->logged);
 
         $clock->forward(SdkLogger::SETUP_SECONDS + 1);
-        (new SdkLogger($writer, $shared))->setup('The SDK has no URL.');
+        (new SdkLogger($writer, new SendState($shared)))->setup('The SDK has no URL.');
         self::assertCount(2, $this->logged);
     }
 

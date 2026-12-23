@@ -64,6 +64,11 @@ final class SendState
     /** @var array<string, int> */
     private array $dropped = [];
 
+    private int $droppedByFullBuffer = 0;
+
+    /** @var array{types: list<string>, seconds: float}|null */
+    private ?array $newBlock = null;
+
     /**
      * @param  string  $namespace  Goes into the key names of the store, so that
      *                             two apps on one cache do not share the state.
@@ -93,14 +98,55 @@ final class SendState
      */
     public function disabledReason(bool $ownOnly = false): ?string
     {
-        $value = $this->memory->get($this->prefix . 'disabled') ?? ($ownOnly ? null : $this->read('disabled'));
-
-        return is_string($value) ? $value : null;
+        return $this->refusal($ownOnly)['cause'] ?? null;
     }
 
-    public function disable(string $reason): void
+    /**
+     * Returns true for one of the processes that get the refusal at the same
+     * time. That process writes the log line.
+     */
+    public function disable(string $reason): bool
     {
-        $this->write('disabled', $reason, self::TURN_OFF_SECONDS);
+        $this->write('disabled', ['code' => $reason, 'until' => Time::now() + self::TURN_OFF_SECONDS], self::TURN_OFF_SECONDS);
+
+        return $this->claim('refusal', self::START_SECONDS);
+    }
+
+    /**
+     * @return array{cause: string, until: float}|null
+     */
+    private function refusal(bool $ownOnly = false): ?array
+    {
+        $value = $this->memory->get($this->prefix . 'disabled') ?? ($ownOnly ? null : $this->read('disabled'));
+
+        return is_array($value) && is_string($value['code'] ?? null) && is_numeric($value['until'] ?? null)
+            ? ['cause' => $value['code'], 'until' => (float) $value['until']]
+            : null;
+    }
+
+    /**
+     * Tells why the SDK must drop an item of the type now, or null when it
+     * can send the item.
+     *
+     * @return array{kind: string, cause: string, until: float}|null
+     */
+    public function waitFor(string $type): ?array
+    {
+        $end = $this->pauseEnd();
+        if ($end > Time::now()) {
+            $own = $this->memory->get($this->prefix . 'outage');
+            $value = self::endOf($own) === $end ? $own : $this->read('outage');
+            $cause = is_array($value) && is_string($value['cause'] ?? null) ? $value['cause'] : 'no cause';
+
+            return ['kind' => 'outage pause', 'cause' => $cause, 'until' => $end];
+        }
+        $refusal = $this->refusal();
+        if ($refusal !== null) {
+            return ['kind' => 'refusal', 'cause' => 'the server answered ' . $refusal['cause'], 'until' => $refusal['until']];
+        }
+        $until = $this->blockedUntil($type, false);
+
+        return $until > Time::now() ? ['kind' => 'rate limit', 'cause' => 'the server set it for this key', 'until' => $until] : null;
     }
 
     /**
@@ -136,9 +182,10 @@ final class SendState
      * Starts a pause. The longer of the pause and of Retry-After wins. A
      * second start never makes an active pause shorter.
      *
+     * @param  string  $cause  The text for the log of the processes that drop events in the pause.
      * @return float|null The seconds of the pause, or null when another process already started one.
      */
-    public function startPause(float $retryAfter = 0.0): ?float
+    public function startPause(float $retryAfter = 0.0, string $cause = ''): ?float
     {
         $this->probing = false;
         $now = Time::now();
@@ -147,7 +194,7 @@ final class SendState
         if ($current > $now && $current >= $now + $seconds) {
             return null;
         }
-        $this->write('outage', ['until' => $now + $seconds, 'seconds' => $seconds], (int) ceil($seconds) + self::REMEMBER_SECONDS);
+        $this->write('outage', ['until' => $now + $seconds, 'seconds' => $seconds, 'cause' => substr($cause, 0, 500)], (int) ceil($seconds) + self::REMEMBER_SECONDS);
 
         $first = $current <= $now && $this->claim('start', (int) max(1.0, min((float) self::START_SECONDS, $this->pauseSeconds)));
 
@@ -171,8 +218,30 @@ final class SendState
         if ($this->pauseEnd(true) === 0.0) {
             return;
         }
-        $this->write('outage', false, self::REMEMBER_SECONDS);
-        $this->memory->forget($this->prefix . 'outage');
+        // The other processes drop their items from before this start.
+        $this->write('outage', ['ended' => true, 'start' => $this->lastPauseStart()], self::REMEMBER_SECONDS);
+    }
+
+    /**
+     * The start of the last pause of all the processes, as a Unix time, also
+     * when the pause is over. 0 means no pause.
+     */
+    public function lastPauseStart(): float
+    {
+        $start = 0.0;
+        foreach ([$this->memory->get($this->prefix . 'outage'), $this->read('outage')] as $value) {
+            if (! is_array($value)) {
+                continue;
+            }
+            if (is_numeric($value['start'] ?? null)) {
+                $start = max($start, (float) $value['start']);
+            } elseif (is_numeric($value['until'] ?? null) && is_numeric($value['seconds'] ?? null)) {
+                $start = max($start, (float) $value['until'] - (float) $value['seconds']);
+            }
+        }
+
+        // If the system clock went back, all the events are older than the pause.
+        return $start > Time::now() ? 0.0 : $start;
     }
 
     /**
@@ -184,12 +253,33 @@ final class SendState
     {
         $seconds = max(0.0, min($seconds, (float) self::MAX_WAIT_SECONDS));
         $limits = self::validLimits($this->read('limits', true), $this->memory->get($this->prefix . 'limits'));
-        $until = Time::now() + $seconds;
-        foreach ($types === [] ? ['*'] : $types as $type) {
+        $now = Time::now();
+        $until = $now + $seconds;
+        $types = $types === [] ? ['*'] : $types;
+        $new = false;
+        foreach ($types as $type) {
+            $new = $new || ($limits[$type] ?? 0.0) <= $now;
             $limits[$type] = max($limits[$type] ?? 0.0, $until);
         }
-        $left = max($limits) - Time::now();
-        $this->write('limits', $limits, (int) ceil(max(1.0, $left)));
+        $this->write('limits', $limits, (int) ceil(max(1.0, max($limits) - $now)));
+        if ($new && $seconds > 0.0 && $this->claim('limit.' . sha1(implode(';', $types)), (int) max(1.0, min((float) self::START_SECONDS, $seconds)))) {
+            $this->newBlock = ['types' => $types, 'seconds' => $seconds];
+        }
+    }
+
+    /**
+     * Gives the last block that this process started, one time. When many
+     * processes start the same block, only one of them gets it. That process
+     * writes the log line.
+     *
+     * @return array{types: list<string>, seconds: float}|null
+     */
+    public function takeNewBlock(): ?array
+    {
+        $block = $this->newBlock;
+        $this->newBlock = null;
+
+        return $block;
     }
 
     /**
@@ -197,15 +287,56 @@ final class SendState
      */
     public function isBlocked(string $type, bool $ownOnly = false): bool
     {
-        $limits = self::validLimits($ownOnly ? [] : $this->read('limits'), $this->memory->get($this->prefix . 'limits'));
-        $now = Time::now();
+        return $this->blockedUntil($type, $ownOnly) > Time::now();
+    }
 
-        return ($limits['*'] ?? 0.0) > $now || ($limits[$type] ?? 0.0) > $now;
+    private function blockedUntil(string $type, bool $ownOnly): float
+    {
+        $limits = self::validLimits($ownOnly ? [] : $this->read('limits'), $this->memory->get($this->prefix . 'limits'));
+
+        return max($limits['*'] ?? 0.0, $limits[$type] ?? 0.0);
     }
 
     public function countDropped(string $type, int $count = 1): void
     {
         $this->dropped[$type] = ($this->dropped[$type] ?? 0) + $count;
+    }
+
+    public function countFullBuffer(string $type): void
+    {
+        $this->countDropped($type);
+        $this->droppedByFullBuffer++;
+    }
+
+    public function droppedByFullBuffer(): int
+    {
+        return $this->droppedByFullBuffer;
+    }
+
+    /**
+     * True for the first process that asks for this name in the time.
+     */
+    public function once(string $name, int $seconds): bool
+    {
+        return $this->claim($name, $seconds);
+    }
+
+    /**
+     * Keeps a value for the other processes. Returns false when the store
+     * has a fault.
+     */
+    public function remember(string $name, mixed $value, int $seconds): bool
+    {
+        return $this->useStore(function () use ($name, $value, $seconds): bool {
+            $this->store->set($this->prefix . $name, $value, $seconds);
+
+            return true;
+        }) === true;
+    }
+
+    public function recall(string $name): mixed
+    {
+        return $this->useStore(fn(): mixed => $this->store->get($this->prefix . $name));
     }
 
     /**
@@ -253,7 +384,7 @@ final class SendState
             return $end;
         }
         $value = $this->read('outage', $fresh);
-        if ($value === false) {
+        if (is_array($value) && ($value['ended'] ?? false) === true) {
             // Another process sent the probe, and the server answered.
             $this->memory->forget($this->prefix . 'outage');
 
@@ -269,10 +400,11 @@ final class SendState
             return 0.0;
         }
         $end = (float) $value['until'];
+        $seconds = min((float) $value['seconds'], (float) self::MAX_WAIT_SECONDS);
 
         // If the system clock went back, the end is too far away. Then the
-        // pause is over.
-        return $end - Time::now() > (float) $value['seconds'] + 1.0 ? 1.0 : $end;
+        // pause is over. No value of the store makes a pause of more than one day.
+        return $end - Time::now() > $seconds + 1.0 ? 1.0 : $end;
     }
 
     /**

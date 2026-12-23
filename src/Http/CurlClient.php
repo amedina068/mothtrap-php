@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Mothtrap\Http;
 
+use Mothtrap\Sapi;
+
 /**
  * Sends with ext-curl.
  *
@@ -11,9 +13,13 @@ namespace Mothtrap\Http;
  * wait for this thread. But when curl frees the handle, it waits until the
  * thread ends, for example 10 seconds when the DNS server does not answer.
  * CURLOPT_QUICK_EXIT stops this second wait. It needs PHP 8.3 and libcurl
- * 7.87. Without it, the client keeps the handle until the next request or
- * the end of the process. So the transport can start the outage pause before
- * the wait.
+ * 7.87. Without it, the client keeps the handle of a failed request. So the
+ * transport can start the outage pause before the wait.
+ *
+ * In a web server, the handle stays until the end of the request. In the CLI,
+ * the transport frees it as soon as the pause is saved, because the process
+ * can fork. A child process has the handle but not the thread, so it waits
+ * for the thread with no end.
  */
 final class CurlClient implements HttpClientInterface
 {
@@ -24,6 +30,17 @@ final class CurlClient implements HttpClientInterface
      * @param  bool  $quickExit  Give false to act as PHP 8.2. Only the tests do this.
      */
     public function __construct(private readonly bool $quickExit = true) {}
+
+    /**
+     * Frees the handle of a failed request in a process that can fork. This
+     * call can wait for the lookup of the host name.
+     */
+    public function releaseInCli(): void
+    {
+        if (Sapi::isCli()) {
+            $this->kept = null;
+        }
+    }
 
     public function post(string $url, #[\SensitiveParameter] array $headers, string $body, float $timeout, float $connectTimeout): HttpResponse
     {
