@@ -168,7 +168,7 @@ final class EventFactory
             return $template;
         }
 
-        return (string) preg_replace_callback(
+        return preg_replace_callback(
             '/\{([A-Za-z0-9_.]+)\}/',
             static function (array $match) use ($params): string {
                 if (! array_key_exists($match[1], $params)) {
@@ -178,7 +178,7 @@ final class EventFactory
                 return self::stringify($params[$match[1]]);
             },
             $template,
-        );
+        ) ?? $template;
     }
 
     /**

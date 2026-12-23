@@ -21,6 +21,9 @@ final class StacktraceBuilder
 {
     public const MAX_FRAMES = 250;
 
+    /** A longer stack keeps its newest 200 and its oldest 50 frames, as on the server. */
+    private const NEWEST_FRAMES = 200;
+
     public const INTERNAL_FILE = '<internal>';
 
     public function __construct(
@@ -67,18 +70,21 @@ final class StacktraceBuilder
         $frames = [];
         // The throw frame: the place of the throw, in the function of trace[0].
         $frames[] = $this->frame($file, $line, $trace[0] ?? null);
-        foreach ($trace as $index => $entry) {
+        // Entry N of the trace is frame N + 1. The builder skips the middle of a
+        // long stack before it reads source lines and arguments.
+        $count = count($trace);
+        $skipTo = $count + 1 > self::MAX_FRAMES ? $count - (self::MAX_FRAMES - self::NEWEST_FRAMES) : 0;
+        for ($index = 0; $index < $count; $index++) {
+            if ($index === self::NEWEST_FRAMES - 1 && $skipTo > $index) {
+                $index = $skipTo;
+            }
+            $entry = $trace[$index];
             $frames[] = $this->frame(
                 isset($entry['file']) && is_string($entry['file']) ? $entry['file'] : null,
                 isset($entry['line']) && is_int($entry['line']) ? $entry['line'] : 0,
                 $trace[$index + 1] ?? null,
                 $entry,
             );
-        }
-
-        if (count($frames) > self::MAX_FRAMES) {
-            // Keep the newest 200 and the oldest 50, as the server does.
-            $frames = [...array_slice($frames, 0, 200), ...array_slice($frames, -50)];
         }
 
         return $frames;

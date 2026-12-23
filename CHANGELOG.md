@@ -4,6 +4,50 @@ All notable changes to `mothtrap/mothtrap-php` (formerly `rustybar/rustybar-php`
 
 ## [Unreleased]
 
+A Mothtrap server that is down or slow does not make the app slow. The SDK obeys the outage rules of the protocol tag `protocol-v1.3.2`. The README section "When Mothtrap is down" describes them. This work has breaking changes, so the next version is 0.5.0.
+
+### Breaking changes
+
+- The SDK never retries, also in a queue worker or in a command. The options `max_retries` and `max_retry_wait` stay valid but have no effect. The properties `Options::$maxRetries` and `Options::$maxRetryWait` are removed.
+- One flush takes 2 seconds at most, for all its batches together. Before, each batch had 2 seconds, and a worker used 15 seconds for each batch. A `timeout` of more than 2 seconds becomes 2 seconds. A `connect_timeout` of more than 1 second becomes 1 second.
+- A failed or slow flush starts an outage pause of 60 seconds. During the pause, the SDK drops the events.
+- `401`, `403`, `404` and `405` with no Mothtrap error code start a pause. Before, they turned off the SDK for 10 minutes.
+- If `before_send` throws, the SDK drops the event. Before, it sent the event without the changes of `before_send`.
+- A full buffer drops the new event. Before, it dropped the oldest event. The constant `Client::MAX_BUFFER` is removed.
+- The text rules of the scrubber apply to `extra`, the contexts, `user.data`, the frame arguments, the data of a breadcrumb, and the query, headers, cookies and body of a request. Before, only the key rules and the card rule applied to them.
+- The default `state_store` is a private folder in the temporary folder of the system. Before, it was the memory of the process.
+- The constructor of `HttpTransport` has no `$sleep` argument. `SendState::MAX_BLOCK_SECONDS` is now `SendState::MAX_WAIT_SECONDS`, with the value 86,400.
+- An entry of `Mothtrap-Rate-Limits` keeps its value, up to one day. `Retry-After` has a maximum of 1 hour when the answer has no Mothtrap error code. Before, each block was 300 seconds at most.
+
+### Added
+
+- The option `outage_pause`: the length of the pause in seconds.
+- The options `max_buffer_items` (500) and `max_buffer_bytes` (5 MiB).
+- `Client::holdAutoFlush()` and `Client::releaseAutoFlush()`: a queue integration stops the automatic send during a job.
+- `FileStateStore`, and the interface `AtomicStateStoreInterface` for a store that can add a key one time.
+- `SendResult::$seconds`: the time of the request. The message of `DeployResult` warns when the server is slow.
+- One log line for the start of a pause, for a full buffer, and for the number of dropped events when the server is back.
+
+### Fixed
+
+- A DNS server that does not answer costs 1 second in place of 10, with PHP 8.3 or later and libcurl 7.87 or later. The README gives the time for the other cases.
+- Without `ext-curl`, the SDK has one time limit for the whole request, a size limit for the headers, and does not follow a redirect. Before, slow headers had no time limit, and endless headers used all the memory.
+- The SDK stops the read of an answer at 64 KiB and closes the connection.
+- The SDK writes and closes the PHP session before the send. Before, the next request of the same user waited for the session lock.
+- An event that the SDK must drop is not built. This applies to a pause, to a turn-off, to a rate limit and to a full buffer.
+- The buffer and the breadcrumbs have a limit in bytes. The byte count of the buffer is correct after a drop. The SDK scrubs each breadcrumb one time, not one time for each event.
+- When PCRE stops at a limit, the scrubber puts a fixed marker in place of the text. Before, the text became empty.
+- A negative `Retry-After`, or one that is not a whole number or an HTTP date, is ignored. Before, a `429` with a negative value did not block.
+- A capture during a send makes no event. Thus a logger that sends to Mothtrap makes no loop.
+- An `exit()`, a fatal error or a stopped Fiber in `before_send` does not stop the SDK. Before, the SDK dropped each later event of the process.
+- After a fork, the child process does not send the events of its parent.
+- A stack of more than 250 frames is cut before the SDK reads its source lines.
+- In a web server, the log line of a missing key or a bad URL comes one time in an hour, not one time in each request.
+
+### Changed
+
+- Tests: the contract suite and the schema tests use the `mothtrap-protocol` tag `protocol-v1.3.2` (`.protocol-ref`). The `php-plain` driver has the capabilities `app_path`, `outage_pause` and `shared_pause`. It has no `retry_*` scenario and no `idempotent_retry`.
+
 ## [0.4.0] - 2026-12-21
 
 This release speaks protocol 1.3. It sends the links between exceptions as a tree. The events keep working with Mothtrap server v0.4.0 and later. A server of protocol 1.3 (v0.9.0 and later) shows the source of each link.

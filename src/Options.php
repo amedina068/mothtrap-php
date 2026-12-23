@@ -8,6 +8,7 @@ use Closure;
 use Composer\Autoload\ClassLoader;
 use InvalidArgumentException;
 use Mothtrap\Http\HttpClientInterface;
+use Mothtrap\Transport\SendState;
 use Mothtrap\Transport\StateStoreInterface;
 use Mothtrap\Transport\TransportInterface;
 use ReflectionClass;
@@ -28,6 +29,11 @@ final class Options implements \JsonSerializable
     public const REQUEST_BODY_POLICIES = ['never', 'small', 'always'];
 
     public const MODES = ['auto', 'request', 'worker'];
+
+    /** The time limits of the app path (PROTOCOL.md, section 7), in seconds. */
+    public const MAX_TIMEOUT = 2.0;
+
+    public const MAX_CONNECT_TIMEOUT = 1.0;
 
     public readonly ?string $url;
 
@@ -87,9 +93,14 @@ final class Options implements \JsonSerializable
 
     public readonly string $mode;
 
-    public readonly int $maxRetries;
+    /** The length of the outage pause, in seconds. */
+    public readonly float $outagePause;
 
-    public readonly float $maxRetryWait;
+    /** The buffer drops a new event when it has this many events. */
+    public readonly int $maxBufferItems;
+
+    /** The buffer drops a new event when its JSON has more bytes than this. */
+    public readonly int $maxBufferBytes;
 
     public readonly bool $compress;
 
@@ -138,7 +149,10 @@ final class Options implements \JsonSerializable
             'before_send', 'before_breadcrumb', 'ignore_exceptions', 'max_breadcrumbs',
             'send_user_email', 'send_user_ip', 'in_app_include', 'in_app_exclude', 'context_lines',
             'include_frame_vars', 'attach_stacktrace', 'request_body', 'request_headers', 'timeout',
-            'connect_timeout', 'mode', 'max_retries', 'max_retry_wait', 'compress', 'project_root',
+            'connect_timeout', 'mode', 'outage_pause', 'max_buffer_items', 'max_buffer_bytes',
+            // These two have no effect: PHP never retries. They stay valid until version 1.0.0.
+            'max_retries', 'max_retry_wait',
+            'compress', 'project_root',
             'scrub', 'scrub_fields', 'register_error_handlers', 'error_types', 'capture_error_types',
             'flush_after_response', 'transport', 'http_client', 'state_store', 'logger', 'sdk',
             'send_user_name', 'collect_request',
@@ -188,15 +202,16 @@ final class Options implements \JsonSerializable
         }
         $this->requestBody = $requestBody;
         $this->requestHeaders = self::stringList($options, 'request_headers');
-        $this->timeout = self::float($options, 'timeout', 2.0);
-        $this->connectTimeout = self::float($options, 'connect_timeout', 1.0);
+        $this->timeout = max(0.1, min(self::MAX_TIMEOUT, self::float($options, 'timeout', self::MAX_TIMEOUT)));
+        $this->connectTimeout = max(0.1, min(self::MAX_CONNECT_TIMEOUT, self::float($options, 'connect_timeout', self::MAX_CONNECT_TIMEOUT)));
         $mode = self::optionalString($options, 'mode', 'auto') ?? 'auto';
         if (! in_array($mode, self::MODES, true)) {
             throw new InvalidArgumentException('The option mode must be auto, request or worker.');
         }
         $this->mode = $mode;
-        $this->maxRetries = max(0, self::int($options, 'max_retries', 3));
-        $this->maxRetryWait = self::float($options, 'max_retry_wait', 10.0);
+        $this->outagePause = max(1.0, min(3600.0, self::float($options, 'outage_pause', SendState::PAUSE_SECONDS)));
+        $this->maxBufferItems = max(1, self::int($options, 'max_buffer_items', 500));
+        $this->maxBufferBytes = max(1, self::int($options, 'max_buffer_bytes', 5 * 1024 * 1024));
         $this->compress = self::bool($options, 'compress', true);
         $this->scrub = self::bool($options, 'scrub', true);
         $this->scrubFields = self::stringList($options, 'scrub_fields');
@@ -357,8 +372,8 @@ final class Options implements \JsonSerializable
     }
 
     /**
-     * The effective mode: "request" sends one time with no retry, "worker"
-     * retries and sends in batches.
+     * The effective mode: "request" sends at the end of the request, "worker"
+     * also sends in batches while the process runs.
      */
     public function effectiveMode(): string
     {

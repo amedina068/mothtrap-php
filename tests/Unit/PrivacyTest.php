@@ -230,6 +230,20 @@ final class PrivacyTest extends TestCase
         $this->assertNoSecret(['hunter2-in-source']);
     }
 
+    public function test_the_text_rules_apply_to_extra_contexts_and_query_values(): void
+    {
+        $client = $this->client();
+        $client->getScope()->setExtra('note', 'mail ana@example.com with password=hunter2')->setContext('job', ['line' => 'token=abc123xyz']);
+        $client->captureMessage('x', fields: ['request' => [
+            'query' => ['q' => 'bearer abcdef123456', 'page' => '2'],
+            'cookies' => ['theme' => 'password=hunter3'],
+        ], 'user' => ['id' => '1', 'data' => ['bio' => 'write to bob@example.com']]]);
+        $client->flush();
+
+        $this->assertNoSecret(['ana@example.com', 'hunter2', 'abc123xyz', 'abcdef123456', 'hunter3', 'bob@example.com']);
+        self::assertSame('2', $this->transport->events()[0]['request']['query']['page']);
+    }
+
     public function test_the_scrub_option_off_keeps_the_values(): void
     {
         $client = $this->client(['scrub' => false]);

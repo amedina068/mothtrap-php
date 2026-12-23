@@ -12,6 +12,8 @@ use Mothtrap\Level;
 use Mothtrap\Mothtrap;
 use Mothtrap\Options;
 use Mothtrap\Scope;
+use Mothtrap\Transport\FileStateStore;
+use Mothtrap\Transport\MemoryStateStore;
 
 $scenario = $argv[1] ?? '';
 $output = ['ok' => true];
@@ -22,11 +24,69 @@ function done(array $output): void
 }
 
 /**
+ * Each client has its own state store, so no scenario sees the state of
+ * another one.
+ *
  * @param  array<string, mixed>  $options
  */
 function client(array $options = []): Client
 {
-    return Mothtrap::init($options + ['mode' => 'worker', 'key' => getenv('MOTHTRAP_SERVER_KEY')]);
+    $pause = getenv('MOTHTRAP_OUTAGE_PAUSE_MS');
+
+    return Mothtrap::init($options + ['mode' => 'worker', 'key' => getenv('MOTHTRAP_SERVER_KEY'), 'state_store' => new MemoryStateStore()]
+        + ($pause === false ? [] : ['outage_pause' => (int) $pause / 1000]));
+}
+
+/**
+ * Sends each message with one capture and one flush.
+ */
+function send(Client $client, string ...$messages): void
+{
+    foreach ($messages as $message) {
+        $client->captureMessage($message);
+        $client->flush();
+    }
+}
+
+function wait_for_the_pause(): void
+{
+    usleep(((int) getenv('MOTHTRAP_OUTAGE_PAUSE_MS') + 500) * 1000);
+}
+
+/**
+ * Captures messages, then flushes one time.
+ *
+ * @return array{captured: int, app_ms: int}
+ */
+function capture_many(int $count): array
+{
+    $client = client();
+    $started = hrtime(true);
+    for ($n = 1; $n <= $count; $n++) {
+        $client->captureMessage('Limit ' . $n);
+    }
+    $client->flush();
+
+    return ['captured' => $count, 'app_ms' => intdiv(hrtime(true) - $started, 1_000_000)];
+}
+
+/**
+ * Starts one PHP process for each message, all at the same time. The
+ * processes share the state store in the folder.
+ */
+function send_from_processes(string $folder, string ...$messages): void
+{
+    $processes = [];
+    foreach ($messages as $message) {
+        $process = proc_open([PHP_BINARY, __FILE__, 'outage_shared_process', $folder, $message], [1 => STDERR], $pipes);
+        if ($process === false) {
+            throw new RuntimeException('Cannot start a process.');
+        }
+        $processes[] = $process;
+    }
+    foreach ($processes as $process) {
+        proc_close($process);
+    }
 }
 
 function contract_inner(): never
@@ -76,6 +136,21 @@ function web_request(string $scenario, array $headers, string $body = ''): void
     proc_terminate($process);
     proc_close($process);
 }
+
+$pausedSteps = static function () use (&$output): void {
+    $client = client();
+    send($client, 'outage first');
+    $started = hrtime(true);
+    send($client, 'outage paused 1', 'outage paused 2', 'outage paused 3');
+    $output['paused_ms'] = intdiv(hrtime(true) - $started, 1_000_000);
+};
+
+$recoverySteps = static function (): void {
+    $client = client();
+    send($client, 'outage first', 'outage paused 1');
+    wait_for_the_pause();
+    send($client, 'outage back 1', 'outage back 2', 'outage back 3');
+};
 
 $scenarios = [
     'exception_basic' => static function () use (&$output): void {
@@ -216,26 +291,6 @@ $scenarios = [
         $client->captureMessage('Large');
         $client->flush();
     },
-    'idempotent_retry' => static function (): void {
-        $client = client();
-        $client->captureMessage('Retry me');
-        $client->flush();
-    },
-    'retry_5xx' => static function (): void {
-        $client = client();
-        $client->captureMessage('Retry me');
-        $client->flush();
-    },
-    'retry_after' => static function (): void {
-        $client = client();
-        $client->captureMessage('Retry me later');
-        $client->flush();
-    },
-    'retry_limit' => static function (): void {
-        $client = client(['logger' => static function (): void {}]);
-        $client->captureMessage('Never accepted');
-        $client->flush();
-    },
     'rate_limit' => static function (): void {
         $client = client();
         foreach ([1, 2, 3, 4] as $n) {
@@ -311,7 +366,7 @@ $scenarios = [
             $start = microtime(true);
             $ok = true;
             try {
-                $client = new Client(new Options(['url' => $url, 'key' => getenv('MOTHTRAP_SERVER_KEY'), 'mode' => 'request', 'logger' => static function (): void {}]));
+                $client = new Client(new Options(['url' => $url, 'key' => getenv('MOTHTRAP_SERVER_KEY'), 'mode' => 'request', 'state_store' => new MemoryStateStore(), 'logger' => static function (): void {}]));
                 $client->captureMessage('Never throws ' . $name);
                 $client->flush();
             } catch (Throwable) {
@@ -322,6 +377,60 @@ $scenarios = [
         $output['timeout_ms'] = 2000;
         $output['cases'] = $cases;
     },
+    'outage_pause' => $pausedSteps,
+    'outage_proxy_error' => $pausedSteps,
+    'outage_probe' => static function (): void {
+        $client = client();
+        send($client, 'outage first');
+        wait_for_the_pause();
+        send($client, 'outage probe', 'outage paused 1', 'outage paused 2');
+    },
+    'outage_recovery' => $recoverySteps,
+    'outage_html_answer' => $recoverySteps,
+    'outage_redirect' => $recoverySteps,
+    'outage_key_refused' => $recoverySteps,
+    'outage_large_answer' => $recoverySteps,
+    'outage_retry_after' => $recoverySteps,
+    'outage_foreign_refusal' => static function (): void {
+        $client = client();
+        send($client, 'outage first', 'outage paused 1');
+        wait_for_the_pause();
+        send($client, 'outage probe', 'outage paused 2');
+        wait_for_the_pause();
+        send($client, 'outage back');
+    },
+    'outage_shared_pause' => static function () use (&$output): void {
+        $folder = sys_get_temp_dir() . '/mothtrap-contract-' . bin2hex(random_bytes(8));
+        mkdir($folder, 0o700);
+        $numbers = range(1, 4);
+        send_from_processes($folder, 'outage first');
+        send_from_processes($folder, ...array_map(static fn(int $n): string => 'outage paused ' . $n, $numbers));
+        wait_for_the_pause();
+        send_from_processes($folder, ...array_map(static fn(int $n): string => 'outage probe ' . $n, $numbers));
+        wait_for_the_pause();
+        send_from_processes($folder, 'outage back');
+        $output['processes'] = count($numbers);
+        foreach (glob($folder . '/*/*') ?: [] as $file) {
+            unlink($file);
+        }
+        foreach (glob($folder . '/*') ?: [] as $directory) {
+            rmdir($directory);
+        }
+        rmdir($folder);
+    },
+    'outage_shared_process' => static function () use ($argv): void {
+        send(client(['state_store' => new FileStateStore($argv[2])]), $argv[3]);
+    },
+    'app_path_single_send' => static function (): void {
+        send(client(), 'Send me one time');
+    },
+    'app_path_time_limit' => static function () use (&$output): void {
+        $output = capture_many(150) + $output;
+    },
+    'app_path_split_limit' => static function () use (&$output): void {
+        $output = capture_many(10) + $output;
+    },
+    'app_path_slow_server' => $pausedSteps,
 ];
 
 if (! isset($scenarios[$scenario])) {

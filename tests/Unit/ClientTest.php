@@ -263,7 +263,7 @@ final class ClientTest extends TestCase
         self::assertSame(['changed' => 'yes'], $this->onlyEvent($client)['tags']);
     }
 
-    public function test_a_failing_before_send_does_not_throw(): void
+    public function test_a_failing_before_send_drops_the_event_and_does_not_throw(): void
     {
         $logged = [];
         $client = $this->client([
@@ -273,8 +273,10 @@ final class ClientTest extends TestCase
             },
         ]);
 
-        self::assertNotNull($client->captureMessage('x'));
-        self::assertStringContainsString('before_send failed: bad hook', $logged[0]);
+        // before_send can remove private data, so the event must not go out.
+        self::assertNull($client->captureMessage('x'));
+        self::assertSame(0, $client->pending());
+        self::assertStringContainsString('before_send failed, so the SDK dropped the event: bad hook', $logged[0]);
     }
 
     public function test_before_breadcrumb_can_drop_a_breadcrumb(): void

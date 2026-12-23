@@ -92,4 +92,19 @@ final class HandlersTest extends TestCase
         self::assertCount(1, $requests);
         self::assertCount(2, $requests[0]['batch']['items']);
     }
+
+    public function test_the_session_is_closed_before_the_send_only_when_there_is_an_event(): void
+    {
+        self::assertSame([0, "open: no\nvalue: 1\n"], $this->runScript('session.php'));
+    }
+
+    public function test_an_exit_or_a_fatal_error_in_before_send_does_not_stop_the_sdk(): void
+    {
+        [$code, $output] = $this->runScript('exit-in-before-send.php');
+        self::assertSame([0, "sent: from the shutdown function of the app\n"], [$code, $output]);
+
+        [$code, $output] = $this->runScript('fatal-in-before-send.php');
+        self::assertSame(255, $code);
+        self::assertStringContainsString('sent: Allowed memory size', $output);
+    }
 }

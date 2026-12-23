@@ -24,6 +24,14 @@ final class Scrubber
 {
     public const FILTERED = '[Filtered]';
 
+    /**
+     * Goes in place of a whole text when PCRE stops at one of its limits,
+     * for example pcre.backtrack_limit. The text can still have a secret.
+     */
+    public const NOT_SCRUBBED = '[Filtered: the SDK could not scrub this text]';
+
+    private const MAX_CACHED_KEYS = 1000;
+
     /** The words of the server. A key that contains one of them is sensitive. */
     public const DEFAULT_WORDS = [
         'password', 'passwd', 'pwd', 'secret', 'token', 'api_key', 'apikey', 'access_key',
@@ -66,19 +74,32 @@ final class Scrubber
         '~\$argon2(?:id|i|d)\$[A-Za-z0-9=,$./+]+~' => self::FILTERED,
     ];
 
-    /** An email address. It runs after the key=value rule. */
-    public const EMAIL_PATTERN = '~[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}~';
+    /**
+     * The text that each pattern of VALUE_PATTERNS needs, in the same order.
+     * A search for this text is much faster than the pattern.
+     */
+    private const VALUE_NEEDLES = ['://', '_', 'eyJ', 'bearer', '$2', '$argon2'];
+
+    /**
+     * An email address. It runs after the key=value rule. A match can start
+     * only at the start of a run of name characters, or at the end of the last
+     * match (\G). So the pattern reads a long run one time.
+     */
+    public const EMAIL_PATTERN = '~(?:\G|(?<![A-Za-z0-9._%+\-]))[A-Za-z0-9._%+\-]++@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}~';
 
     /**
      * key=value with no space, key = 'value' with a quoted value, and
      * "key": value with a quoted key. The value of a sensitive key becomes
      * [Filtered].
      */
-    private const KEY_VALUE_PATTERN = '~(?<![A-Za-z0-9_.\-\[\]])(["\']?)([A-Za-z_][A-Za-z0-9_.\-\[\]]*)\1'
-        . '(?:(\s*[=:]\s*)("(?:[^"\\\\]|\\\\.)*"|\'(?:[^\'\\\\]|\\\\.)*\')|(=)([^\s&,;\'"()<>{}\[\]]+))~';
+    private const KEY_VALUE_PATTERN = '~(?<![A-Za-z0-9_.\-\[\]])(["\']?)([A-Za-z_][A-Za-z0-9_.\-\[\]]*+)\1'
+        . '(?:(\s*+[=:]\s*+)("(?:[^"\\\\]++|\\\\.)*+"|\'(?:[^\'\\\\]++|\\\\.)*+\')|(=)([^\s&,;\'"()<>{}\[\]]++))~';
 
     /** @var list<string> */
     private array $words;
+
+    /** @var array<string, bool> */
+    private array $sensitive = [];
 
     /**
      * @param  list<string>  $extraWords  More words of the app.
@@ -99,6 +120,22 @@ final class Scrubber
 
     public function isSensitive(string $key): bool
     {
+        if (isset($this->sensitive[$key])) {
+            return $this->sensitive[$key];
+        }
+        $sensitive = $this->matchesRule($key);
+        if (strlen($key) <= 100) {
+            if (count($this->sensitive) >= self::MAX_CACHED_KEYS) {
+                $this->sensitive = [];
+            }
+            $this->sensitive[$key] = $sensitive;
+        }
+
+        return $sensitive;
+    }
+
+    private function matchesRule(string $key): bool
+    {
         $normal = self::normalizeKey($key);
         foreach ($this->words as $word) {
             if (str_contains($normal, $word)) {
@@ -106,19 +143,21 @@ final class Scrubber
             }
         }
         $parts = preg_split('/[_.\[\]]+/', $normal, -1, PREG_SPLIT_NO_EMPTY);
-        if ($parts === false || $parts === []) {
-            return false;
+        $last = preg_split('/[.\[\]]+/', $normal, -1, PREG_SPLIT_NO_EMPTY);
+        if ($parts === false || $last === false) {
+            // PCRE stopped. The key can be sensitive.
+            return true;
         }
         if (array_intersect($parts, self::PART_WORDS) !== []) {
             return true;
         }
-        $last = preg_split('/[.\[\]]+/', $normal, -1, PREG_SPLIT_NO_EMPTY);
 
-        return is_array($last) && $last !== [] && in_array(end($last), self::KEY_WORDS, true);
+        return $last !== [] && in_array(end($last), self::KEY_WORDS, true);
     }
 
     /**
-     * Scrubs a value at all depths.
+     * Applies the key rules and the card rule, at all depths. It does not
+     * apply the text rules. scrubDeep() does.
      */
     public function scrub(mixed $value): mixed
     {
@@ -207,8 +246,8 @@ final class Scrubber
     private static function isTokenLike(string $part): bool
     {
         return strlen($part) >= 32
-            && preg_match('/^[A-Za-z0-9_\-]+$/', $part) === 1
-            && preg_match('/\d/', $part) === 1
+            && preg_match('/^[A-Za-z0-9_\-]+$/', $part) !== 0
+            && strpbrk($part, '0123456789') !== false
             && substr_count($part, '-') + substr_count($part, '_') <= 3
             && preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i', $part) !== 1;
     }
@@ -313,13 +352,28 @@ final class Scrubber
 
     private function scrubValues(string $text): string
     {
-        if (strpbrk($text, '@=:$') === false && stripos($text, 'eyJ') === false && stripos($text, 'rb') === false && stripos($text, 'mt') === false && stripos($text, 'bearer') === false) {
-            return $text;
+        foreach (array_keys(self::VALUE_PATTERNS) as $index => $pattern) {
+            if (stripos($text, self::VALUE_NEEDLES[$index]) === false) {
+                continue;
+            }
+            $text = preg_replace($pattern, self::VALUE_PATTERNS[$pattern], $text);
+            if ($text === null) {
+                return self::NOT_SCRUBBED;
+            }
         }
-        foreach (self::VALUE_PATTERNS as $pattern => $replacement) {
-            $text = (string) preg_replace($pattern, $replacement, $text);
+        if (strpbrk($text, '=:') !== false) {
+            $text = $this->scrubKeyValues($text);
         }
-        $text = (string) preg_replace_callback(
+        if (str_contains($text, '@')) {
+            $text = preg_replace(self::EMAIL_PATTERN, self::FILTERED, $text) ?? self::NOT_SCRUBBED;
+        }
+
+        return $text;
+    }
+
+    private function scrubKeyValues(string $text): string
+    {
+        return preg_replace_callback(
             self::KEY_VALUE_PATTERN,
             function (array $match): string {
                 $quote = $match[1];
@@ -337,9 +391,7 @@ final class Scrubber
                 return $quote . $match[2] . $quote . $separator . $valueQuote . self::FILTERED . $valueQuote;
             },
             $text,
-        );
-
-        return (string) preg_replace(self::EMAIL_PATTERN, self::FILTERED, $text);
+        ) ?? self::NOT_SCRUBBED;
     }
 
     /**
@@ -431,19 +483,19 @@ final class Scrubber
 
     public function scrubCardNumbers(string $text): string
     {
-        if (preg_match('/\d/', $text) !== 1) {
+        if (strlen($text) < 13 || strpbrk($text, '0123456789') === false) {
             return $text;
         }
 
-        return (string) preg_replace_callback(
+        return preg_replace_callback(
             '/\d(?:[ -]?\d){12,18}/',
             static function (array $match): string {
-                $digits = (string) preg_replace('/\D/', '', $match[0]);
+                $digits = str_replace([' ', '-'], '', $match[0]);
 
                 return self::luhn($digits) ? self::FILTERED : $match[0];
             },
             $text,
-        );
+        ) ?? self::NOT_SCRUBBED;
     }
 
     private static function luhn(string $digits): bool

@@ -8,8 +8,8 @@
     "exception_basic", "handled_exception", "frame_names", "exception_chain", "message_template",
     "log_levels", "release_environment", "user_default", "user_opt_in", "request_allow_list",
     "pii_server_scrub", "breadcrumbs_context", "fingerprint_override", "dedupe", "batching", "gzip",
-    "idempotent_retry", "retry_5xx", "retry_after", "retry_limit", "rate_limit", "unsupported_type",
+    "rate_limit", "unsupported_type",
     "unsupported_type_legacy_header", "protocol_header", "invalid_key", "too_large", "payload_budget", "fatal_error", "sdk_never_throws"
   ],
-  "capabilities": ["exception_source"]
+  "capabilities": ["exception_source", "app_path", "outage_pause", "shared_pause"]
 }

@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Mothtrap\Transport;
 
-use Closure;
+use Generator;
 use Mothtrap\Http\CurlClient;
 use Mothtrap\Http\HttpClientInterface;
 use Mothtrap\Http\HttpResponse;
@@ -16,9 +16,13 @@ use Mothtrap\Time;
 use Mothtrap\Version;
 
 /**
- * Sends batches to POST /api/ingest/v1/batch and obeys the answers of
- * PROTOCOL.md, sections 6 and 7: the retry rules, Retry-After,
- * Mothtrap-Rate-Limits, the split on 413 and the turn-off state.
+ * Sends batches to POST /api/ingest/v1/batch with the rules of the app path
+ * (PROTOCOL.md, sections 6 and 7). PHP sends on the thread of the app, so
+ * each wait of the SDK is a wait of the app. Thus the transport tries one
+ * time, never sleeps, and gives all the batches of one flush one time limit.
+ * A send that fails, or a slow send, starts an outage pause.
+ *
+ * @phpstan-type Item array{type: string, id: string, data: array<mixed>}
  */
 final class HttpTransport implements TransportInterface
 {
@@ -28,34 +32,40 @@ final class HttpTransport implements TransportInterface
 
     public const GZIP_OVER = 1024;
 
-    /** The total time of the requests and the waits of one batch (audit P12). */
-    public const MAX_RETRY_SECONDS = 15.0;
+    /** A flush that takes more time than this starts a pause, also when the server accepts it. */
+    public const SLOW_SECONDS = 1.0;
+
+    /** The longest Retry-After, in seconds, of an answer with no Mothtrap error code, for example of a proxy. */
+    public const MAX_FOREIGN_RETRY_AFTER = 3600;
+
+    /** With less time than this, the transport does not start one more request. */
+    private const MIN_SECONDS = 0.05;
 
     private const TURN_OFF_STATUSES = [401, 403, 404, 405];
 
-    private const RETRY_STATUSES = [408, 500, 502, 503, 504];
+    private const JSON_FLAGS = JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR;
 
     private readonly HttpClientInterface $http;
 
-    /** @var Closure(float): void */
-    private readonly Closure $sleep;
+    /** The end of the time limit of the flush, in Time::ticks(). */
+    private float $deadline = 0.0;
 
-    /**
-     * @param  (Closure(float): void)|null  $sleep  Waits a number of seconds. Tests replace it.
-     */
+    /** False for a command of a user: a failure starts no pause. */
+    private bool $canPause = true;
+
+    /** True after a failure that starts a pause. */
+    private bool $failed = false;
+
+    /** True when the other batches of the flush must not go out. */
+    private bool $stopped = false;
+
     public function __construct(
         private readonly Options $options,
         private readonly SendState $state,
         private readonly SdkLogger $logger,
         ?HttpClientInterface $http = null,
-        ?Closure $sleep = null,
     ) {
         $this->http = $http ?? (function_exists('curl_init') ? new CurlClient() : new StreamClient());
-        $this->sleep = $sleep ?? static function (float $seconds): void {
-            if ($seconds > 0) {
-                usleep((int) round($seconds * 1_000_000));
-            }
-        };
     }
 
     public function endpoint(): string
@@ -65,26 +75,67 @@ final class HttpTransport implements TransportInterface
 
     public function send(array $items, array $sdk): array
     {
+        return $this->flush($items, $sdk, true);
+    }
+
+    /**
+     * Sends for an explicit command of a user, for example a deploy. It
+     * ignores the outage pause and the refusals that other processes saw. A
+     * failure starts no pause. If the server answers, the pause ends.
+     *
+     * @param  list<Item>  $items
+     * @param  array<string, mixed>  $sdk
+     * @return list<SendResult>
+     */
+    public function sendNow(array $items, array $sdk): array
+    {
+        return $this->flush($items, $sdk, false);
+    }
+
+    /**
+     * @param  list<Item>  $items
+     * @param  array<string, mixed>  $sdk
+     * @return list<SendResult>
+     */
+    private function flush(array $items, array $sdk, bool $canPause): array
+    {
+        $started = Time::ticks();
+        $this->deadline = $started + $this->options->timeout;
+        $this->canPause = $canPause;
+        $this->failed = false;
+        $this->stopped = false;
         try {
-            $reason = $this->state->disabledReason();
-            if ($reason !== null) {
+            if ($this->state->disabledReason(! $canPause) !== null) {
+                $this->drop($items);
+
                 return [];
             }
-            $ready = [];
-            foreach ($items as $item) {
-                if ($this->state->isBlocked($item['type'])) {
-                    $this->state->countDropped($item['type']);
+            $items = $this->withoutBlocked($items);
+            if ($items === []) {
+                return [];
+            }
+            if ($canPause && ! $this->state->startSend()) {
+                $this->drop($items);
 
-                    continue;
-                }
-                $ready[] = $item;
+                return [];
             }
             $results = [];
-            foreach ($this->chunks($ready) as $chunk) {
-                if ($this->state->disabledReason() !== null) {
+            $sent = 0;
+            foreach ($this->chunks($items) as $chunk) {
+                $sent += count($chunk);
+                array_push($results, ...$this->sendBatch($chunk, $sdk, true));
+                $seconds = Time::ticks() - $started;
+                if (! $this->failed && $canPause && $seconds > self::SLOW_SECONDS) {
+                    $this->pause(sprintf('the server is slow, one send took %.1f seconds (the limit is %d second)', $seconds, self::SLOW_SECONDS));
+                }
+                if (! $this->failed) {
+                    $canPause ? $this->state->answered() : $this->state->endPause();
+                }
+                if ($this->stopped) {
+                    // The items that wait are old after the pause.
+                    $this->drop(array_slice($items, $sent));
                     break;
                 }
-                array_push($results, ...$this->sendBatch($chunk, $sdk, true));
             }
 
             return $results;
@@ -96,152 +147,199 @@ final class HttpTransport implements TransportInterface
     }
 
     /**
-     * Splits the items into batches of 100 items and 5 MiB of JSON or less.
-     *
-     * @param  list<array{type: string, id: string, data: array<mixed>}>  $items
-     * @return list<list<array{type: string, id: string, data: array<mixed>}>>
+     * @param  list<Item>  $items
      */
-    private function chunks(array $items): array
+    private function drop(array $items): void
     {
-        $chunks = [];
-        $current = [];
-        $bytes = 0;
         foreach ($items as $item) {
-            $size = strlen((string) json_encode($item, JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR));
-            if ($current !== [] && (count($current) >= self::MAX_ITEMS || $bytes + $size > self::MAX_BATCH_BYTES)) {
-                $chunks[] = $current;
-                $current = [];
-                $bytes = 0;
-            }
-            $current[] = $item;
-            $bytes += $size;
+            $this->state->countDropped($item['type']);
         }
-        if ($current !== []) {
-            $chunks[] = $current;
-        }
-
-        return $chunks;
     }
 
     /**
-     * @param  list<array{type: string, id: string, data: array<mixed>}>  $items
+     * Removes and counts the items of the blocked types.
+     *
+     * @param  list<Item>  $items
+     * @return list<Item>
+     */
+    private function withoutBlocked(array $items): array
+    {
+        $ready = [];
+        foreach ($items as $item) {
+            if ($this->state->isBlocked($item['type'], ! $this->canPause)) {
+                $this->drop([$item]);
+            } else {
+                $ready[] = $item;
+            }
+        }
+
+        return $ready;
+    }
+
+    /**
+     * Gives batches of 100 items and 5 MiB of JSON or less. It makes the
+     * JSON of a batch only when the batch goes out.
+     *
+     * @param  list<Item>  $items
+     * @return Generator<int, non-empty-list<array{type: string, id: string, json: string}>>
+     */
+    private function chunks(array $items): Generator
+    {
+        $chunk = [];
+        $bytes = 0;
+        foreach ($items as $item) {
+            $json = (string) json_encode($item, self::JSON_FLAGS);
+            if ($chunk !== [] && (count($chunk) >= self::MAX_ITEMS || $bytes + strlen($json) > self::MAX_BATCH_BYTES)) {
+                yield $chunk;
+                $chunk = [];
+                $bytes = 0;
+            }
+            $chunk[] = ['type' => $item['type'], 'id' => $item['id'], 'json' => $json];
+            $bytes += strlen($json);
+        }
+        if ($chunk !== []) {
+            yield $chunk;
+        }
+    }
+
+    /**
+     * Sends one batch, one time.
+     *
+     * @param  non-empty-list<array{type: string, id: string, json: string}>  $items
      * @param  array<string, mixed>  $sdk
      * @return list<SendResult>
      */
     private function sendBatch(array $items, array $sdk, bool $canSplit): array
     {
-        $ids = array_map(static fn(array $item): string => $item['id'], $items);
-        $retries = $this->options->effectiveMode() === 'worker' ? $this->options->maxRetries : 0;
-        $attempt = 0;
-        $spent = 0.0;
-        $canWait = static function (float $wait) use (&$spent): bool {
-            return $spent + $wait <= self::MAX_RETRY_SECONDS;
+        $ids = array_column($items, 'id');
+        $body = substr((string) json_encode(['sent_at' => Time::format(Time::now()), 'sdk' => $sdk], self::JSON_FLAGS), 0, -1)
+            . ',"items":[' . implode(',', array_column($items, 'json')) . ']}';
+        $headers = [
+            'Authorization' => 'Bearer ' . $this->options->key,
+            'Content-Type' => 'application/json',
+            'Mothtrap-Protocol' => Version::PROTOCOL,
+            'User-Agent' => (is_string($sdk['name'] ?? null) ? $sdk['name'] : Version::SDK_NAME) . '/' . (is_string($sdk['version'] ?? null) ? $sdk['version'] : Version::SDK_VERSION),
+        ];
+        if ($this->options->compress && strlen($body) > self::GZIP_OVER && function_exists('gzencode')) {
+            $compressed = gzencode($body, 6);
+            if ($compressed !== false) {
+                $body = $compressed;
+                $headers['Content-Encoding'] = 'gzip';
+            }
+        }
+
+        $timeout = $this->deadline - Time::ticks();
+        if ($timeout < self::MIN_SECONDS) {
+            $this->pause('the time limit of the send ended before the last batch');
+
+            return [new SendResult(null, 'network_error', 'The time limit of the send ended.', ids: $ids)];
+        }
+        $started = Time::ticks();
+        try {
+            $response = $this->http->post($this->endpoint(), $headers, $body, $timeout, min($this->options->connectTimeout, $timeout));
+        } catch (NetworkException $error) {
+            $this->pause('network error, ' . rtrim($error->getMessage(), '.'));
+
+            return [new SendResult(null, 'network_error', $error->getMessage(), ids: $ids, seconds: Time::ticks() - $started)];
+        }
+
+        $seconds = Time::ticks() - $started;
+        $status = $response->status;
+        $json = $response->json();
+        $error = is_array($json['error'] ?? null) ? $json['error'] : [];
+        $code = is_string($error['code'] ?? null) ? $error['code'] : null;
+        $message = is_string($error['message'] ?? null) ? $error['message'] : null;
+        $limited = $this->state->applyRateLimitHeader(self::rateLimitHeader($response));
+
+        if (($status === 413 || $code === 'too_many_items') && $canSplit && count($items) > 1) {
+            $results = [new SendResult($status, $code, $message, ids: $ids, seconds: $seconds)];
+            foreach (array_chunk($items, intdiv(count($items) + 1, 2)) as $half) {
+                // The halves are not a retry. They use the time limit of the flush.
+                if ($this->stopped) {
+                    foreach ($half as $item) {
+                        $this->state->countDropped($item['type']);
+                    }
+                } else {
+                    array_push($results, ...$this->sendBatch($half, $sdk, false));
+                }
+            }
+
+            return $results;
+        }
+
+        $isMothtrap = is_array($json['items'] ?? null) && array_is_list($json['items']);
+        $retryAfter = self::retryAfter($response->header('retry-after'), $code !== null ? SendState::MAX_WAIT_SECONDS : self::MAX_FOREIGN_RETRY_AFTER);
+        match (true) {
+            $status === 422, $status >= 200 && $status < 300 && $isMothtrap => null,
+            $status < 400 => $this->pause(self::foreignAnswer($response), $retryAfter ?? 0.0),
+            $status === 429 => $this->limited($limited, $retryAfter),
+            $status === 408, $status >= 500 => $this->pause(sprintf('the server answered %d%s', $status, $code !== null ? ' ' . $code : ''), $retryAfter ?? 0.0),
+            in_array($status, self::TURN_OFF_STATUSES, true) => $code !== null
+                ? $this->turnOff($status, $code, $message)
+                : $this->pause(sprintf('the answer %d has no Mothtrap error code, %s', $status, $status === 404 ? 'so the URL is wrong, or the Mothtrap server is older than v0.4.0' : 'for example it comes from a proxy or a firewall'), $retryAfter ?? 0.0),
+            default => $this->logger->error(sprintf('The server answered %d%s. The SDK dropped the batch.', $status, $code !== null ? ' ' . $code : '')),
         };
 
-        while (true) {
-            $attempt++;
-            $body = (string) json_encode(
-                ['sent_at' => Time::format(microtime(true)), 'sdk' => $sdk, 'items' => $items],
-                JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR,
-            );
-            $headers = [
-                'Authorization' => 'Bearer ' . $this->options->key,
-                'Content-Type' => 'application/json',
-                'Mothtrap-Protocol' => Version::PROTOCOL,
-                'User-Agent' => (is_string($sdk['name'] ?? null) ? $sdk['name'] : Version::SDK_NAME) . '/' . (is_string($sdk['version'] ?? null) ? $sdk['version'] : Version::SDK_VERSION),
-            ];
-            if ($this->options->compress && strlen($body) > self::GZIP_OVER && function_exists('gzencode')) {
-                $compressed = gzencode($body, 6);
-                if ($compressed !== false) {
-                    $body = $compressed;
-                    $headers['Content-Encoding'] = 'gzip';
-                }
-            }
+        return [$this->result($response, $json, $status === 429 ? $code ?? 'rate_limited' : $code, $message, $ids, $seconds)];
+    }
 
-            $started = microtime(true);
-            try {
-                $response = $this->http->post($this->endpoint(), $headers, $body, $this->options->timeout, $this->options->connectTimeout);
-            } catch (NetworkException $error) {
-                $spent += microtime(true) - $started;
-                $wait = $this->backoff($attempt);
-                if ($attempt <= $retries && $canWait($wait)) {
-                    $spent += $wait;
-                    ($this->sleep)($wait);
+    /**
+     * Starts an outage pause and stops the flush. It writes one log line for
+     * each pause, also when many processes fail at the same time.
+     */
+    private function pause(string $cause, float $retryAfter = 0.0): void
+    {
+        $this->failed = $this->stopped = true;
+        if (! $this->canPause) {
+            $this->logger->error(sprintf('The send to %s failed: %s.', $this->host(), $cause));
 
-                    continue;
-                }
-                $this->logger->error('The batch did not reach the server: ' . $error->getMessage());
+            return;
+        }
+        $seconds = $this->state->startPause($retryAfter);
+        if ($seconds !== null) {
+            $this->logger->write(sprintf('Outage pause of %d seconds for %s: %s. Until the end of the pause, the SDK sends nothing and drops the events.', (int) ceil($seconds), $this->host(), $cause));
+        }
+    }
 
-                return [new SendResult(null, 'network_error', $error->getMessage(), ids: $ids, attempts: $attempt)];
-            }
+    private function host(): string
+    {
+        $host = parse_url((string) $this->options->url, PHP_URL_HOST);
 
-            $spent += microtime(true) - $started;
-            $json = $response->json();
-            $error = is_array($json['error'] ?? null) ? $json['error'] : [];
-            $code = is_string($error['code'] ?? null) ? $error['code'] : null;
-            $message = is_string($error['message'] ?? null) ? $error['message'] : null;
-            $status = $response->status;
+        return is_string($host) ? $host : 'the server';
+    }
 
-            if ($status === 202 || $status === 422) {
-                $this->state->applyRateLimitHeader(self::rateLimitHeader($response));
+    /**
+     * Describes a 2xx or a 3xx with no Mothtrap body. For a redirect, it has
+     * the host of the Location, and no other part, because a URL can have a
+     * secret.
+     */
+    private static function foreignAnswer(HttpResponse $response): string
+    {
+        $text = sprintf('the answer %d is not from Mothtrap, for example it is the page of a proxy', $response->status);
+        if ($response->status >= 300) {
+            $host = parse_url($response->header('location') ?? '', PHP_URL_HOST);
+            $text = sprintf('the server answered %d, a redirect%s. The SDK does not follow it', $response->status, is_string($host) ? ' to ' . $host : '');
+        }
 
-                return [$this->result($response, $json, $code, $message, $ids, $attempt)];
-            }
+        return $text;
+    }
 
-            if ($status === 429) {
-                $wait = self::retryAfter($response->header('retry-after')) ?? 60.0;
-                if (! $this->state->applyRateLimitHeader(self::rateLimitHeader($response))) {
-                    $this->state->block([], $wait);
-                }
-                if ($attempt <= $retries && $wait <= $this->options->maxRetryWait && $canWait($wait)) {
-                    $spent += $wait;
-                    ($this->sleep)($wait);
+    private function turnOff(int $status, string $code, ?string $message): void
+    {
+        $this->stopped = true;
+        $this->state->disable($code);
+        $this->logger->error(self::turnOffMessage($status, $code, $message));
+    }
 
-                    continue;
-                }
-
-                return [new SendResult($status, $code ?? 'rate_limited', $message, ids: $ids, attempts: $attempt)];
-            }
-
-            if (in_array($status, self::RETRY_STATUSES, true)) {
-                $wait = self::retryAfter($response->header('retry-after'));
-                $wait = $wait !== null ? min($wait, $this->options->maxRetryWait) : $this->backoff($attempt);
-                if ($attempt <= $retries && $canWait($wait)) {
-                    $spent += $wait;
-                    ($this->sleep)($wait);
-
-                    continue;
-                }
-                $this->logger->error(sprintf('The server answered %d %s. The SDK dropped the batch.', $status, $code ?? ''));
-
-                return [new SendResult($status, $code, $message, ids: $ids, attempts: $attempt)];
-            }
-
-            if (($status === 413 || $code === 'too_many_items') && $canSplit && count($items) > 1) {
-                $half = intdiv(count($items), 2);
-                $first = new SendResult($status, $code, $message, ids: $ids, attempts: $attempt);
-
-                return [
-                    $first,
-                    ...$this->sendBatch(array_slice($items, 0, $half), $sdk, false),
-                    ...$this->sendBatch(array_slice($items, $half), $sdk, false),
-                ];
-            }
-
-            if (in_array($status, self::TURN_OFF_STATUSES, true)) {
-                $this->state->disable($code ?? (string) $status);
-                $this->logger->error(self::turnOffMessage($status, $code, $message));
-
-                return [new SendResult($status, $code, $message, ids: $ids, attempts: $attempt)];
-            }
-
-            $this->logger->error(sprintf(
-                'The server answered %d%s. The SDK dropped the batch.',
-                $status,
-                $code !== null ? ' ' . $code : ($json === null ? ' with a body that is not JSON' : ''),
-            ));
-
-            return [new SendResult($status, $code, $message, ids: $ids, attempts: $attempt)];
+    /**
+     * A 429 blocks the types of Mothtrap-Rate-Limits. With no such header, it
+     * blocks all types for Retry-After, or for 60 seconds.
+     */
+    private function limited(bool $hasLimits, ?float $retryAfter): void
+    {
+        $this->stopped = true;
+        if (! $hasLimits) {
+            $this->state->block([], max(1.0, $retryAfter ?? 60.0));
         }
     }
 
@@ -249,7 +347,7 @@ final class HttpTransport implements TransportInterface
      * @param  array<string, mixed>|null  $json
      * @param  list<string>  $ids
      */
-    private function result(HttpResponse $response, ?array $json, ?string $code, ?string $message, array $ids, int $attempt): SendResult
+    private function result(HttpResponse $response, ?array $json, ?string $code, ?string $message, array $ids, float $seconds): SendResult
     {
         $items = [];
         if (is_array($json['items'] ?? null)) {
@@ -264,7 +362,7 @@ final class HttpTransport implements TransportInterface
 
         $protocol = $response->header('mothtrap-protocol') ?? $response->header('rustybar-protocol');
 
-        return new SendResult($response->status, $code, $message, $items, $projectId, $ids, $attempt, $protocol);
+        return new SendResult($response->status, $code, $message, $items, $projectId, $ids, 1, $protocol, $seconds);
     }
 
     /**
@@ -277,39 +375,28 @@ final class HttpTransport implements TransportInterface
     }
 
     /**
-     * Full jitter: a random wait between 0 and 1, 2, 4 ... seconds, at most 60.
+     * Reads Retry-After: whole seconds of 0 or more, or an HTTP date. Another
+     * value is the same as no header. The wait is at most $max seconds
+     * (audit P11).
      */
-    private function backoff(int $attempt): float
+    public static function retryAfter(?string $value, float $max = self::MAX_FOREIGN_RETRY_AFTER): ?float
     {
-        $max = min(60.0, 2 ** ($attempt - 1));
-
-        return random_int(0, (int) ($max * 1000)) / 1000;
-    }
-
-    /**
-     * Reads Retry-After: whole seconds, or an HTTP date. The wait is at most
-     * 300 seconds (audit P11).
-     */
-    public static function retryAfter(?string $value): ?float
-    {
-        if ($value === null || trim($value) === '') {
-            return null;
+        $value = trim($value ?? '');
+        if (preg_match('/^\d+$/', $value) === 1) {
+            return min((float) $value, $max);
         }
-        $value = trim($value);
-        if (is_numeric($value)) {
-            $seconds = (float) $value;
-        } else {
-            $time = strtotime($value);
-            if ($time === false) {
-                return null;
+        // The three forms of a date in RFC 9110, section 5.6.7.
+        foreach (['D, d M Y H:i:s \G\M\T', 'l, d-M-y H:i:s \G\M\T', 'D M j H:i:s Y'] as $format) {
+            $date = \DateTimeImmutable::createFromFormat($format, preg_replace('/ {2,}/', ' ', $value) ?? '', new \DateTimeZone('UTC'));
+            if ($date !== false) {
+                return max(0.0, min($date->getTimestamp() - Time::now(), $max));
             }
-            $seconds = (float) ($time - time());
         }
 
-        return max(0.0, min($seconds, (float) SendState::MAX_BLOCK_SECONDS));
+        return null;
     }
 
-    private static function turnOffMessage(int $status, ?string $code, ?string $message): string
+    private static function turnOffMessage(int $status, string $code, ?string $message): string
     {
         $fix = match ($code) {
             'missing_key', 'malformed_key' => 'Set the key option (MOTHTRAP_KEY) to the server key of the project. A server key starts with mts_, or with rbs_ for a key from before the rename.',
@@ -318,14 +405,13 @@ final class HttpTransport implements TransportInterface
             'key_in_query' => 'Send the server key in the Authorization header.',
             'server_key_in_browser' => 'Use the browser key (mtp_ or rbp_) in the front end.',
             'unknown_version' => 'The server is older than v0.4.0. Upgrade the server.',
-            null => $status === 404 ? 'The server is older than v0.4.0, or the URL is wrong.' : 'Read the answer of the server.',
             default => 'Read the answer of the server.',
         };
 
         return sprintf(
             'The server refused the batch with %d %s%s. The SDK sends nothing more for 10 minutes. %s',
             $status,
-            $code ?? '',
+            $code,
             $message !== null ? ' (' . $message . ')' : '',
             $fix,
         );

@@ -136,9 +136,26 @@ final class ErrorHandler
         });
     }
 
+    /**
+     * Ends the work for the user before the SDK sends. PHP holds the lock of
+     * the session until the end of the script, and the next request of the
+     * same user waits for this lock. So the SDK writes and closes the session
+     * first. With no event to send, it changes nothing.
+     */
     private static function finishResponse(Client $client): void
     {
-        if ($client->pending() > 0 && $client->options->flushAfterResponse && PHP_SAPI === 'fpm-fcgi' && function_exists('fastcgi_finish_request')) {
+        if ($client->pending() === 0) {
+            return;
+        }
+        try {
+            if (session_status() === PHP_SESSION_ACTIVE) {
+                call_user_func(session_write_close(...));
+            }
+        } catch (Throwable) {
+            // The session handler of the app failed. PHP writes the session
+            // again at the end of the script.
+        }
+        if ($client->options->flushAfterResponse && PHP_SAPI === 'fpm-fcgi' && function_exists('fastcgi_finish_request')) {
             fastcgi_finish_request();
         }
     }

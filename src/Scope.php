@@ -29,8 +29,13 @@ final class Scope
 
     private ?string $transaction = null;
 
-    /** @var list<array<string, mixed>> */
+    /** The breadcrumbs of a scope have this many bytes of JSON or less. */
+    public const MAX_BREADCRUMB_BYTES = 256 * 1024;
+
+    /** @var list<ScopeBreadcrumb> */
     private array $breadcrumbs = [];
+
+    private int $breadcrumbBytes = 0;
 
     public function __construct(private int $maxBreadcrumbs = 50) {}
 
@@ -144,6 +149,9 @@ final class Scope
     }
 
     /**
+     * Adds a breadcrumb. When the scope has too many breadcrumbs, or too many
+     * bytes, the oldest ones go away.
+     *
      * @param  array<string, mixed>  $breadcrumb
      */
     public function addBreadcrumb(array $breadcrumb): self
@@ -151,12 +159,36 @@ final class Scope
         if ($this->maxBreadcrumbs === 0) {
             return $this;
         }
-        $this->breadcrumbs[] = $breadcrumb;
-        if (count($this->breadcrumbs) > $this->maxBreadcrumbs) {
-            $this->breadcrumbs = array_slice($this->breadcrumbs, -$this->maxBreadcrumbs);
+        $new = new ScopeBreadcrumb($breadcrumb);
+        if ($new->bytes > self::MAX_BREADCRUMB_BYTES) {
+            return $this;
+        }
+        $this->breadcrumbs[] = $new;
+        $this->breadcrumbBytes += $new->bytes;
+        while (count($this->breadcrumbs) > $this->maxBreadcrumbs || $this->breadcrumbBytes > self::MAX_BREADCRUMB_BYTES) {
+            $this->breadcrumbBytes -= array_shift($this->breadcrumbs)->bytes ?? 0;
         }
 
         return $this;
+    }
+
+    /**
+     * Scrubs each breadcrumb that is not scrubbed yet. The client calls it
+     * before it applies the scope to an event. An app that has no error does
+     * not pay for the scrub of its breadcrumbs.
+     *
+     * @internal
+     *
+     * @param  callable(array<string, mixed>): array<string, mixed>  $scrub
+     */
+    public function scrubBreadcrumbs(callable $scrub): void
+    {
+        foreach ($this->breadcrumbs as $breadcrumb) {
+            if (! $breadcrumb->scrubbed) {
+                $breadcrumb->data = $scrub($breadcrumb->data);
+                $breadcrumb->scrubbed = true;
+            }
+        }
     }
 
     /**
@@ -164,12 +196,13 @@ final class Scope
      */
     public function getBreadcrumbs(): array
     {
-        return $this->breadcrumbs;
+        return array_map(static fn(ScopeBreadcrumb $breadcrumb): array => $breadcrumb->data, $this->breadcrumbs);
     }
 
     public function clearBreadcrumbs(): self
     {
         $this->breadcrumbs = [];
+        $this->breadcrumbBytes = 0;
 
         return $this;
     }
@@ -186,9 +219,8 @@ final class Scope
         $this->fingerprint = null;
         $this->level = null;
         $this->transaction = null;
-        $this->breadcrumbs = [];
 
-        return $this;
+        return $this->clearBreadcrumbs();
     }
 
     /**
@@ -227,7 +259,7 @@ final class Scope
         }
         if ($this->breadcrumbs !== []) {
             $eventCrumbs = is_array($event['breadcrumbs'] ?? null) ? array_values($event['breadcrumbs']) : [];
-            $event['breadcrumbs'] = array_slice([...$this->breadcrumbs, ...$eventCrumbs], -100);
+            $event['breadcrumbs'] = array_slice([...$this->getBreadcrumbs(), ...$eventCrumbs], -100);
         }
 
         return $event;

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Mothtrap\Tests\Unit;
 
 use Mothtrap\Scrubber;
+use Mothtrap\Tests\Fixtures\ReferenceScrubber;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
@@ -156,5 +157,60 @@ final class ScrubberTest extends TestCase
     public function test_a_body_of_pairs_is_scrubbed_as_a_query(): void
     {
         self::assertSame('email=[Filtered]&password=[Filtered]', (new Scrubber())->scrubBody('email=a%40b.co&password=x'));
+    }
+
+    /**
+     * The faster patterns must find each secret that the patterns of version
+     * 0.4.0 found. The samples join pieces that the patterns look for.
+     */
+    public function test_the_text_rules_give_the_same_text_as_version_0_4_0(): void
+    {
+        mt_srand(20261223);
+        $pieces = [
+            'a', 'B', '7', '_', '-', '.', '%', '+', '@', '@', ':', '=', '=', '/', '\\', '"', "'", '&', ',', ';', ' ', "\n", '[', ']', '{', '}', '$',
+            'password', 'pwd', 'token', 'code', 'sid', 'x_api_key', 'user', 'é', "\xff", '://', 'https://u:pw@h.mx/', 'postgres://', 'bearer ', 'Bearer ', 'abcdef12345',
+            'ana@example.com', 'b.c+d@x-y.co.uk', '@example.com', '.com', 'mts_0123456789abcdef0123456789abcdef', 'rbp_', '0123456789abcdef',
+            'eyJhbGci.eyJzdWIi.sig-_1', 'eyJ', '$2y$10$', 'abcdefghijklmnopqrstuv', '$argon2id$v=19$m=1,t=2$abc', '4242 4242 4242 4242', '4111-1111-1111-1111', '1234567890123',
+            '"password": "se\"cret"', "secret = 'x'", 'token=abc', '"pin":',
+        ];
+        $last = count($pieces) - 1;
+        $scrubber = new Scrubber();
+        $changed = 0;
+        for ($sample = 0; $sample < 20_000; $sample++) {
+            $text = '';
+            for ($length = mt_rand(1, 14); $length > 0; $length--) {
+                $text .= $pieces[mt_rand(0, $last)];
+            }
+            $expected = ReferenceScrubber::scrubText($text, $scrubber);
+            $changed += $expected === $text ? 0 : 1;
+            if ($scrubber->scrubText($text) !== $expected) {
+                self::assertSame($expected, $scrubber->scrubText($text), 'The text is ' . json_encode($text, JSON_INVALID_UTF8_SUBSTITUTE));
+            }
+        }
+        self::assertGreaterThan(5_000, $changed);
+    }
+
+    public function test_a_text_that_pcre_cannot_read_becomes_a_marker(): void
+    {
+        $old = [(string) ini_get('pcre.backtrack_limit'), (string) ini_get('pcre.jit')];
+        ini_set('pcre.jit', '0');
+        ini_set('pcre.backtrack_limit', '5');
+        try {
+            $scrubber = new Scrubber();
+            foreach ([
+                'the login has password="hunter2 hunter2 hunter2"',
+                'write to someone.with.a.long.name@mail.example.com',
+                'card 4242 4242 4242 4242 of the user',
+            ] as $text) {
+                $result = $scrubber->scrubText($text);
+                self::assertStringNotContainsString('hunter2', $result);
+                self::assertStringNotContainsString('someone', $result);
+                self::assertStringNotContainsString('4242', $result);
+                self::assertStringContainsString('[Filtered', $result);
+            }
+        } finally {
+            ini_set('pcre.backtrack_limit', $old[0]);
+            ini_set('pcre.jit', $old[1]);
+        }
     }
 }

@@ -6,13 +6,30 @@ namespace Mothtrap\Http;
 
 /**
  * Sends with ext-curl.
+ *
+ * curl looks up the host name in a thread. The connect timeout stops the
+ * wait for this thread. But when curl frees the handle, it waits until the
+ * thread ends, for example 10 seconds when the DNS server does not answer.
+ * CURLOPT_QUICK_EXIT stops this second wait. It needs PHP 8.3 and libcurl
+ * 7.87. Without it, the client keeps the handle until the next request or
+ * the end of the process. So the transport can start the outage pause before
+ * the wait.
  */
 final class CurlClient implements HttpClientInterface
 {
+    /** The handle of a request that failed. The next request uses it again. */
+    private ?\CurlHandle $kept = null;
+
+    /**
+     * @param  bool  $quickExit  Give false to act as PHP 8.2. Only the tests do this.
+     */
+    public function __construct(private readonly bool $quickExit = true) {}
+
     public function post(string $url, #[\SensitiveParameter] array $headers, string $body, float $timeout, float $connectTimeout): HttpResponse
     {
-        $handle = curl_init($url);
-        if ($handle === false) {
+        $handle = $this->kept ?? curl_init();
+        $this->kept = null;
+        if ($handle === false || $url === '') {
             throw new NetworkException('curl_init failed.');
         }
         $lines = [];
@@ -22,18 +39,20 @@ final class CurlClient implements HttpClientInterface
         $lines[] = 'Expect:';
         $received = [];
         $result = '';
+        $truncated = false;
         curl_setopt_array($handle, [
+            CURLOPT_URL => $url,
             CURLOPT_POST => true,
             CURLOPT_POSTFIELDS => $body,
             CURLOPT_HTTPHEADER => $lines,
-            // Keep the first 64 KiB of the body and drop the rest (audit P12).
-            CURLOPT_WRITEFUNCTION => static function ($curl, string $data) use (&$result): int {
+            // Keep the first 64 KiB of the body (audit P12). Then the return
+            // value 0 makes curl close the connection.
+            CURLOPT_WRITEFUNCTION => static function ($curl, string $data) use (&$result, &$truncated): int {
                 $room = HttpResponse::MAX_BODY_BYTES - strlen($result);
-                if ($room > 0) {
-                    $result .= substr($data, 0, $room);
-                }
+                $result .= substr($data, 0, $room);
+                $truncated = strlen($data) > $room;
 
-                return strlen($data);
+                return $truncated ? 0 : strlen($data);
             },
             CURLOPT_NOSIGNAL => true,
             CURLOPT_TIMEOUT_MS => max(1, (int) round($timeout * 1000)),
@@ -51,13 +70,22 @@ final class CurlClient implements HttpClientInterface
                 return strlen($line);
             },
         ]);
-        if (curl_exec($handle) === false) {
+        $option = $this->quickExit && defined('CURLOPT_QUICK_EXIT') ? constant('CURLOPT_QUICK_EXIT') : null;
+        if (is_int($option)) {
+            curl_setopt($handle, $option, 1);
+        }
+        if (curl_exec($handle) === false && ! $truncated) {
             $error = curl_error($handle);
+            if (! is_int($option)) {
+                // The reset frees the body and the headers of the request.
+                curl_reset($handle);
+                $this->kept = $handle;
+            }
             throw new NetworkException($error !== '' ? $error : 'The request failed.');
         }
         $status = (int) curl_getinfo($handle, CURLINFO_RESPONSE_CODE);
 
         /** @var array<string, string> $received */
-        return new HttpResponse($status, $received, $result);
+        return new HttpResponse($status, $received, $result, $truncated);
     }
 }
