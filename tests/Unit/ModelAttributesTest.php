@@ -15,6 +15,7 @@ use Illuminate\Database\Eloquent\Model;
 use Mothtrap\Serializer;
 use Mothtrap\Tests\Fixtures\AppObject;
 use Mothtrap\Tests\Fixtures\Customer;
+use Mothtrap\Tests\Fixtures\LateSize;
 use Mothtrap\Tests\Fixtures\Mask;
 use Mothtrap\Tests\Fixtures\MaskedSize;
 use Mothtrap\Tests\Fixtures\MasksPhone;
@@ -57,6 +58,8 @@ final class ModelAttributesTest extends TestCase
 
     protected function setUp(): void
     {
+        // An app loads an enum when it uses the attribute.
+        self::assertTrue(enum_exists(Size::class) && enum_exists(MaskedSize::class));
         AppObject::$calls = [];
     }
 
@@ -135,6 +138,32 @@ final class ModelAttributesTest extends TestCase
             [['__class' => Order::class, 'value' => '[Cast]'], ['__class' => Order::class, 'value' => 'raw']],
             Serializer::value(new Collection([$masked, $plain])),
         );
+    }
+
+    public function test_an_enum_that_is_not_loaded_gives_the_marker_and_the_sdk_loads_no_file(): void
+    {
+        $order = Order::of(['size' => 'small', 'sizes' => '["small"]', 'mask' => 'x'])->mergeCasts([
+            'size' => LateSize::class,
+            'sizes' => AsEnumCollection::class . ':' . LateSize::class,
+            'mask' => 'App\Casts\WithAnError',
+        ]);
+        $loaded = [];
+        $spy = static function (string $class) use (&$loaded): void {
+            $loaded[] = $class;
+        };
+        spl_autoload_register($spy, prepend: true);
+        try {
+            $value = Serializer::value($order);
+        } finally {
+            spl_autoload_unregister($spy);
+        }
+
+        self::assertSame(['__class' => Order::class, 'size' => '[Cast]', 'sizes' => '[Cast]', 'mask' => '[Cast]'], $value);
+        self::assertNotContains(LateSize::class, $loaded);
+        self::assertNotContains('App\Casts\WithAnError', $loaded);
+
+        self::assertTrue(enum_exists(LateSize::class));
+        self::assertSame(['__class' => Order::class, 'size' => 'small', 'sizes' => '["small"]', 'mask' => '[Cast]'], Serializer::value($order));
     }
 
     public function test_an_attribute_with_a_marker_obeys_the_hidden_rule(): void

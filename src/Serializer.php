@@ -8,6 +8,8 @@ use BackedEnum;
 use Closure;
 use DateTimeImmutable;
 use DateTimeInterface;
+use Illuminate\Contracts\Support\Arrayable;
+use Illuminate\Contracts\Support\Jsonable;
 use JsonSerializable;
 use PropertyHookType;
 use ReflectionClass;
@@ -61,11 +63,12 @@ final class Serializer
      */
     private const MODEL_OUTPUT = [
         'getHidden', 'getVisible', 'getAttributes', 'getArrayableAttributes', 'getArrayableItems',
-        'getCasts', 'castAttribute', 'mutateAttribute', 'mutateAttributeForArray', 'addCastAttributesToArray',
-        'addMutatedAttributesToArray', 'attributesToArray', 'toArray', 'jsonSerialize',
+        'getCasts', 'getMutatedAttributes', 'castAttribute', 'mutateAttribute', 'mutateAttributeForArray',
+        'addDateAttributesToArray', 'addCastAttributesToArray', 'addMutatedAttributesToArray',
+        'attributesToArray', 'toArray', 'toJson', 'jsonSerialize',
     ];
 
-    private const LIST_OUTPUT = ['all', 'toArray', 'jsonSerialize'];
+    private const LIST_OUTPUT = ['all', 'toArray', 'toJson', 'jsonSerialize'];
 
     /**
      * The result of the reflection of each class, because a collection can
@@ -273,9 +276,9 @@ final class Serializer
      * - A Laravel collection or paginator gives its items.
      * - An object that hides data with its own code gives its class name. See
      *   MODEL_OUTPUT, LIST_OUTPUT and __debugInfo().
-     * - Any other JsonSerializable object gives its class name. Its
-     *   jsonSerialize() is code of the app, and its public properties can have
-     *   data that jsonSerialize() hides.
+     * - Any other object with its own output gives its class name. See
+     *   hasOutput(). The output method is code of the app, and the public
+     *   properties can have data that this method hides.
      * - Any other object gives its public properties.
      */
     private function serializeData(object $value, int $depth): mixed
@@ -290,7 +293,7 @@ final class Serializer
 
             return $attributes === null ? '[' . $class . ']' : ['__class' => $class] + $this->serializeArray($attributes, $depth);
         }
-        if ($value instanceof JsonSerializable) {
+        if (self::hasOutput($value)) {
             $items = $value instanceof Traversable ? ModelAttributes::property(get_mangled_object_vars($value), 'items') : null;
 
             return match (true) {
@@ -341,6 +344,15 @@ final class Serializer
     }
 
     /**
+     * True for an object that tells with an interface that it makes its own
+     * output. The interfaces of Laravel do not need to exist.
+     */
+    private static function hasOutput(object $value): bool
+    {
+        return $value instanceof JsonSerializable || $value instanceof Arrayable || $value instanceof Jsonable;
+    }
+
+    /**
      * Tells if the class hides data with its own code, and which public
      * properties have a get hook.
      *
@@ -351,7 +363,7 @@ final class Serializer
         $class = new ReflectionClass($value);
         $output = match (true) {
             self::isModel($value) => self::MODEL_OUTPUT,
-            $value instanceof JsonSerializable && $value instanceof Traversable => self::LIST_OUTPUT,
+            $value instanceof Traversable && self::hasOutput($value) => self::LIST_OUTPUT,
             default => [],
         };
         $private = $class->hasMethod('__debugInfo') && $class->getMethod('__debugInfo')->isUserDefined();

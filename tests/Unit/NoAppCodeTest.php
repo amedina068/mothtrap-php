@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Mothtrap\Tests\Unit;
 
 use DateTimeImmutable;
+use Illuminate\Contracts\Support\Arrayable;
+use Illuminate\Contracts\Support\Jsonable;
 use Illuminate\Database\Eloquent\Collection as EloquentCollection;
 use Illuminate\Database\Eloquent\Model as EloquentModel;
 use Illuminate\Pagination\CursorPaginator;
@@ -139,6 +141,12 @@ final class NoAppCodeTest extends TestCase
                     return ['id' => $this->id];
                 }
             },
+            'toJson()' => new class extends Order {
+                public function toJson($options = 0): string
+                {
+                    return '{}';
+                }
+            },
             'jsonSerialize()' => new class extends Order {
                 public function jsonSerialize(): mixed
                 {
@@ -149,6 +157,18 @@ final class NoAppCodeTest extends TestCase
                 public function getCasts(): array
                 {
                     return ['notes' => Mask::class];
+                }
+            },
+            'getMutatedAttributes()' => new class extends Order {
+                public function getMutatedAttributes(): array
+                {
+                    return ['notes'];
+                }
+            },
+            'addDateAttributesToArray()' => new class extends Order {
+                protected function addDateAttributesToArray(array $attributes): array
+                {
+                    return ['id' => 7];
                 }
             },
             'mutateAttributeForArray()' => new class extends Order {
@@ -200,6 +220,52 @@ final class NoAppCodeTest extends TestCase
                 return [];
             }
         }];
+        yield 'an Arrayable object' => [new class implements Arrayable {
+            public string $notes = 'private';
+
+            public function toArray(): array
+            {
+                AppObject::$calls[] = __FUNCTION__;
+
+                return [];
+            }
+        }];
+        yield 'a Jsonable object' => [new class implements Jsonable {
+            public string $notes = 'private';
+
+            public function toJson($options = 0): string
+            {
+                AppObject::$calls[] = __FUNCTION__;
+
+                return '{}';
+            }
+        }];
+        yield 'an Arrayable list of the app' => [new class ($row) implements Arrayable, \IteratorAggregate {
+            public function __construct(protected array $items) {}
+
+            public function getIterator(): \Traversable
+            {
+                return new \ArrayIterator($this->items);
+            }
+
+            public function toArray(): array
+            {
+                return [];
+            }
+        }];
+        yield 'a Jsonable list of the app' => [new class ($row) implements \IteratorAggregate, Jsonable {
+            public function __construct(protected array $items) {}
+
+            public function getIterator(): \Traversable
+            {
+                return new \ArrayIterator($this->items);
+            }
+
+            public function toJson($options = 0): string
+            {
+                return '{}';
+            }
+        }];
         yield 'an object with its own __debugInfo()' => [new class {
             public string $notes = 'private';
 
@@ -217,6 +283,23 @@ final class NoAppCodeTest extends TestCase
 
         self::assertSame($name, Serializer::value($object));
         self::assertSame([$name, $name], Serializer::value(new Collection([$object, $object])));
+        self::assertSame([$name], Serializer::value(new Paginator([$object], 15)));
+        self::assertSame(['__class' => 'stdClass', 'order' => $name], Serializer::value((object) ['order' => $object]));
+        self::assertSame([], AppObject::$calls);
+    }
+
+    public function test_an_object_with_its_own_to_array_but_no_interface_gives_its_public_properties(): void
+    {
+        $dto = new class {
+            public int $id = 7;
+
+            public function toArray(): array
+            {
+                return [];
+            }
+        };
+
+        self::assertSame(['__class' => 'class@anonymous', 'id' => 7], Serializer::value($dto));
     }
 
     public function test_an_object_of_php_with_debug_info_gives_its_public_properties(): void

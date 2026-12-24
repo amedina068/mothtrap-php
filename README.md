@@ -287,7 +287,7 @@ The scrubber has these rules in addition to the default PII rules of the server:
 | An object of a class with its own `__debugInfo()` | The class name |
 | A `LazyCollection`, a generator or a cursor | The class name |
 | A UUID or ULID object of `ramsey/uuid` or `symfony/uid`, and a Laravel `Stringable` | Its text. A subclass in your app gives the class name. |
-| Any other `JsonSerializable` object, for example a DTO, a `JsonResource` or a `Fluent` | The class name, also when the object has public properties |
+| Any other object with the interface `JsonSerializable`, or with `Arrayable` or `Jsonable` of Laravel, for example a DTO, a `JsonResource` or a `Fluent` | The class name, also when the object has public properties |
 | A date | The date in RFC 3339 |
 | An enum | Its value, or its name when it has no value |
 | An exception | Its class and its message |
@@ -295,8 +295,8 @@ The scrubber has these rules in addition to the default PII rules of the server:
 
 If your class, its parent in your app or a trait has its own version of one of these methods, the event has only the class name:
 
-- Model: `getHidden()`, `getVisible()`, `getAttributes()`, `getArrayableAttributes()`, `getArrayableItems()`, `attributesToArray()`, `toArray()`, `jsonSerialize()`, `getCasts()`, `castAttribute()`, `mutateAttribute()`, `mutateAttributeForArray()`, `addCastAttributesToArray()` or `addMutatedAttributesToArray()`.
-- Collection or paginator: `all()`, `toArray()` or `jsonSerialize()`.
+- Model: `getHidden()`, `getVisible()`, `getAttributes()`, `getArrayableAttributes()`, `getArrayableItems()`, `attributesToArray()`, `toArray()`, `toJson()`, `jsonSerialize()`, `getCasts()`, `getMutatedAttributes()`, `castAttribute()`, `mutateAttribute()`, `mutateAttributeForArray()`, `addDateAttributesToArray()`, `addCastAttributesToArray()` or `addMutatedAttributesToArray()`.
+- Collection or paginator: `all()`, `toArray()`, `toJson()` or `jsonSerialize()`.
 
 The SDK does not run these methods, so it cannot know which data they remove. This rule also applies to the classes of other packages, for example a trait that changes `attributesToArray()`.
 
@@ -305,12 +305,14 @@ The SDK also does not run an accessor or a cast. If the app can change or hide a
 | Marker | The attribute has |
 |---|---|
 | `[Accessor]` | A method `getNameAttribute()`, or a method with the return type `Attribute`. The SDK cannot know if this method has only a `set` function. |
-| `[Cast]` | A cast class of the app or of a package. An enum gives its value. |
+| `[Cast]` | A cast class of the app or of a package. An enum gives its value. If the app did not load the enum yet, the event has `[Cast]`, because the SDK loads no file of the app. |
 | `[Encrypted]` | An `encrypted` cast, `AsEncryptedCollection` or `AsEncryptedArrayObject` |
 
 Any other cast, for example `array` or `datetime`, gives the value of the database. If the event needs the value of an accessor, put it in the data, for example `['total' => $order->total]`.
 
-The SDK does not call `jsonSerialize()`, because this method can run a query. If the event needs the data of a DTO, give the array to the SDK and not the object:
+CAUTION: If a class has its own `toArray()` but none of these interfaces, the event has all its public properties. If `toArray()` hides a property, add one of the interfaces to the class, or make the property private.
+
+The SDK does not call `jsonSerialize()`, `toArray()` or `toJson()`, because these methods can run a query. If the event needs the data of a DTO, give the array to the SDK and not the object:
 
 ```php
 Mothtrap::setExtra('order', $dto->toArray());

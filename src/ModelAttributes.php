@@ -6,7 +6,6 @@ namespace Mothtrap;
 
 use ReflectionClass;
 use ReflectionNamedType;
-use Throwable;
 
 /**
  * Reads the attributes of an Eloquent model from its memory. It runs no code
@@ -44,7 +43,12 @@ final class ModelAttributes
     /** @var array<array-key, string> */
     private static array $normalNames = [];
 
-    /** @var array<string, string|null> */
+    /**
+     * The markers of the casts. It does not have the casts with the marker
+     * [Cast], because the class can be an enum that is not loaded yet.
+     *
+     * @var array<string, string|null>
+     */
     private static array $castMarkers = [];
 
     /**
@@ -158,14 +162,18 @@ final class ModelAttributes
         if (! is_string($cast)) {
             return self::CAST;
         }
-        if (! array_key_exists($cast, self::$castMarkers)) {
+        if (array_key_exists($cast, self::$castMarkers)) {
+            return self::$castMarkers[$cast];
+        }
+        $marker = self::findCastMarker($cast);
+        if ($marker !== self::CAST) {
             if (count(self::$castMarkers) >= self::MAX_CACHED) {
                 self::$castMarkers = [];
             }
-            self::$castMarkers[$cast] = self::findCastMarker($cast);
+            self::$castMarkers[$cast] = $marker;
         }
 
-        return self::$castMarkers[$cast];
+        return $marker;
     }
 
     /**
@@ -198,15 +206,12 @@ final class ModelAttributes
     }
 
     /**
-     * An enum with the interface Castable has its own cast.
+     * True for an enum that the app loaded. The SDK loads no file of the app,
+     * because an error in the file can stop the process. An enum with the
+     * interface Castable has its own cast.
      */
     private static function isEnum(string $class): bool
     {
-        try {
-            return enum_exists($class) && ! is_subclass_of($class, 'Illuminate\Contracts\Database\Eloquent\Castable');
-        } catch (Throwable) {
-            // The autoloader of the app failed.
-            return false;
-        }
+        return enum_exists($class, false) && ! is_subclass_of($class, 'Illuminate\Contracts\Database\Eloquent\Castable');
     }
 }
