@@ -83,6 +83,12 @@ final class HandlersTest extends TestCase
         self::assertSame([0, "app: E_USER_WARNING\nthe app runs\n"], [$code, $output]);
         self::assertSame([], ReferenceServer::events()[0]['data']['breadcrumbs'] ?? []);
 
+        // capture_error_types does not tell the types of the older handler.
+        ReferenceServer::reset();
+        [$code, $output] = $this->runScript('older-error-handler.php', arguments: ['capture']);
+        self::assertSame([0, "app: E_USER_WARNING\nthe app runs\n"], [$code, $output]);
+        self::assertCount(1, ReferenceServer::events());
+
         // With the error types of the handler, both get the same errors.
         ReferenceServer::reset();
         [$code, $output] = $this->runScript('older-error-handler.php', arguments: ['same types']);

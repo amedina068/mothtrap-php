@@ -68,6 +68,8 @@ final class Options implements \JsonSerializable
 
     public readonly bool $sendUserName;
 
+    public readonly bool $sendExceptionProperties;
+
     public readonly bool $collectRequest;
 
     /** @var list<string> */
@@ -117,7 +119,7 @@ final class Options implements \JsonSerializable
 
     public readonly int $captureErrorTypes;
 
-    /** True when the app gives error_types or capture_error_types. See ErrorHandler. */
+    /** True when the app gives error_types. See ErrorHandler. */
     public readonly bool $hasErrorTypes;
 
     public readonly bool $flushAfterResponse;
@@ -158,7 +160,7 @@ final class Options implements \JsonSerializable
             'compress', 'project_root',
             'scrub', 'scrub_fields', 'register_error_handlers', 'error_types', 'capture_error_types',
             'flush_after_response', 'transport', 'http_client', 'state_store', 'logger', 'sdk',
-            'send_user_name', 'collect_request',
+            'send_user_name', 'send_exception_properties', 'collect_request',
         ];
         $unknown = array_diff(array_keys($options), $known);
         if ($unknown !== []) {
@@ -192,6 +194,7 @@ final class Options implements \JsonSerializable
         $this->sendUserEmail = self::bool($options, 'send_user_email', false);
         $this->sendUserIp = self::bool($options, 'send_user_ip', false);
         $this->sendUserName = self::bool($options, 'send_user_name', false);
+        $this->sendExceptionProperties = self::bool($options, 'send_exception_properties', false);
         $this->collectRequest = self::bool($options, 'collect_request', true);
         $this->inAppInclude = self::stringList($options, 'in_app_include');
         $this->inAppExclude = self::stringList($options, 'in_app_exclude');
@@ -220,7 +223,7 @@ final class Options implements \JsonSerializable
         $this->registerErrorHandlers = self::bool($options, 'register_error_handlers', true);
         $this->errorTypes = self::int($options, 'error_types', E_ALL);
         $this->captureErrorTypes = self::int($options, 'capture_error_types', 0);
-        $this->hasErrorTypes = isset($options['error_types']) || $this->captureErrorTypes !== 0;
+        $this->hasErrorTypes = isset($options['error_types']);
         $this->flushAfterResponse = self::bool($options, 'flush_after_response', true);
         $this->transport = self::instance($options, 'transport', TransportInterface::class);
         $this->httpClient = self::instance($options, 'http_client', HttpClientInterface::class);

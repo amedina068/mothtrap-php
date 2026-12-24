@@ -6,7 +6,11 @@ All notable changes to `mothtrap/mothtrap-php` (formerly `rustybar/rustybar-php`
 
 ### Changed
 
-- If the app installed its own error handler before `init()`, the SDK does not install one. PHP does not tell which error types the older handler wants. Before, the SDK called it for each type, and a handler that throws stopped the request. In such an app, a PHP warning makes no breadcrumb now. To use both handlers, set `error_types` to the types of your handler.
+- Mothtrap makes new issues one time after the upgrade. The old issues get no more events, so resolve them. This applies to these errors:
+  - A PHP warning that an error handler turns into an `ErrorException`, because its first frame is now the place of the warning.
+  - An exception of an anonymous class, because its type has no file path.
+  - A fatal error with PHP 8.5 and later, because it has its stack.
+- If the app installed its own error handler before `init()`, the SDK does not install one. PHP does not tell which error types the older handler wants. Before, the SDK called it for each type, and a handler that throws stopped the request. In such an app, a PHP warning makes no breadcrumb now, and `capture_error_types` has no effect. To use both handlers, set `error_types` to the types of your handler.
 - `error_types` with the value `0` installs no error handler.
 - The scrubber removes more secrets. The README section "Privacy defaults" has the full rules.
   - Tokens in free text: AWS access key ids, Stripe, GitHub, Slack, OpenAI, Anthropic and Google keys, the `base64:` key of Laravel, private keys in PEM form, and `Basic` credentials.
@@ -16,7 +20,7 @@ All notable changes to `mothtrap/mothtrap-php` (formerly `rustybar/rustybar-php`
 
 ### Added
 
-- The public properties of an exception with text, a number or a boolean are in the context `exception`. The SDK calls no method, no getter and no property hook.
+- The option `send_exception_properties`, off by default. It sends the public properties of an exception with text, a number or a boolean in the context `exception`. The SDK calls no method, no getter and no property hook.
 - With PHP 8.5 and later, a fatal error has its stack, but not when the memory limit is the cause.
 - The SDK logs one line for each cause when the server rejects an event.
 

@@ -24,14 +24,17 @@ final class ExceptionChainTest extends TestCase
 {
     private MemoryTransport $transport;
 
-    private function client(): Client
+    /**
+     * @param  array<string, mixed>  $options
+     */
+    private function client(array $options = []): Client
     {
         $this->transport = new MemoryTransport();
 
         return new Client(new Options([
             'transport' => $this->transport,
             'project_root' => dirname(__DIR__, 2),
-        ]));
+        ] + $options));
     }
 
     /**
@@ -128,9 +131,21 @@ final class ExceptionChainTest extends TestCase
         self::assertSame('RuntimeException@anonymous', $this->exceptionsOf($client)[0]['type']);
     }
 
-    public function test_the_public_values_of_an_exception_are_in_a_context(): void
+    public function test_the_public_values_of_an_exception_need_an_option(): void
     {
         $client = $this->client();
+        $client->captureException(new class ('x') extends RuntimeException {
+            public string $name = 'Ana Lopez';
+        });
+        $client->flush();
+
+        self::assertArrayNotHasKey('exception', $this->transport->events()[0]['contexts']);
+        self::assertStringNotContainsString('Ana Lopez', (string) json_encode($this->transport->events()[0]['contexts']));
+    }
+
+    public function test_the_public_values_of_an_exception_are_in_a_context(): void
+    {
+        $client = $this->client(['send_exception_properties' => true]);
         $client->captureException(new class ('x') extends RuntimeException {
             public int $orderId = 42;
 
@@ -168,7 +183,7 @@ final class ExceptionChainTest extends TestCase
             public string $plan { get { $this->calls++; return "gold"; } }
             public string $name = "Ana" { get { $this->calls++; return $this->name; } }
         };');
-        $client = $this->client();
+        $client = $this->client(['send_exception_properties' => true]);
         $client->captureException($class);
         $client->flush();
 

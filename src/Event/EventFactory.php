@@ -81,8 +81,8 @@ final class EventFactory
             $exceptions[0]['mechanism']['exception_id'] = 0;
         }
 
-        // For example the order id of an exception of the app.
-        $public = Host::ask(static fn(): array => Serializer::publicScalars($throwable), []);
+        // For example the order id, but also the name or the phone of a person.
+        $public = $this->options->sendExceptionProperties ? Host::ask(static fn(): array => Serializer::publicScalars($throwable), []) : [];
 
         return $this->base($level, $public === [] ? [] : ['exception' => $public]) + ['exceptions' => $exceptions];
     }

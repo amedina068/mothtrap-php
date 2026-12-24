@@ -45,7 +45,7 @@ composer require mothtrap/mothtrap-php
 
 `init()` registers three handlers: one for uncaught exceptions, one for PHP errors and one for fatal errors at shutdown. The exception handler of the app from before `init()` still runs. The SDK sends the events after the script ends.
 
-If the app installed its own error handler before `init()`, the SDK does not install one. PHP does not tell which error types that handler wants, so the SDK cannot call it correctly. Then a PHP warning makes no breadcrumb. To use both handlers, set `error_types` to the types of your handler:
+If the app installed its own error handler before `init()`, the SDK does not install one. PHP does not tell which error types that handler wants, so the SDK cannot call it correctly. Then a PHP warning makes no breadcrumb, and `capture_error_types` has no effect. Exceptions and fatal errors still make events. To use both handlers, set `error_types` to the types of your handler:
 
 ```php
 set_error_handler($handler, E_WARNING | E_USER_ERROR);
@@ -172,6 +172,13 @@ With no `.git` folder and no variable, both methods return `null`. Then the depl
 | `blocked`, `turned_off` | An earlier answer of the server blocks deploys or turned off the SDK. The SDK sends no request. |
 | An answer code, for example `key_disabled` | The server refused the request. The message gives the fix. |
 
+## Upgrade from 0.6
+
+1. Look for a call of `set_error_handler()` that runs before `init()`. If your app has one, the SDK installs no error handler now, and `capture_error_types` has no effect. The SDK writes no log line about this.
+2. If you want breadcrumbs or events for the PHP warnings of such an app, set `error_types` to the types of your handler. The [Quick start](#quick-start) has an example.
+3. Expect some new issues one time. PHP warnings that a handler turns into an exception, fatal errors with PHP 8.5 and exceptions of an anonymous class make a new issue. The old issue gets no more events, so resolve it.
+4. If your code uses the result of `captureEvent()`, accept `null` for an event with no message and no exceptions.
+
 ## Upgrade from rustybar-php 0.1
 
 Version 0.2.0 renames the package. Protocol 1.1 changes only the names. The server key stays the same.
@@ -209,6 +216,7 @@ The SDK sends the header `Mothtrap-Protocol: 1.3`. It reads the rate limits from
 | `send_user_email` | `false` | Sends `user.email`. |
 | `send_user_name` | `false` | Sends `user.username` and `user.name`. |
 | `send_user_ip` | `false` | Sends `user.ip_address` (from `REMOTE_ADDR` in a web request). |
+| `send_exception_properties` | `false` | Sends the public properties of an exception (see [Privacy defaults](#privacy-defaults)). |
 | `in_app_include`, `in_app_exclude` | `[]` | Path prefixes. A frame that matches gets `in_app`. With no rule, the server decides. |
 | `project_root` | the folder of `vendor/` | Frame paths are relative to this folder. |
 | `context_lines` | `5` | The source lines before and after each frame line (0 to 5). |
@@ -228,7 +236,7 @@ The SDK sends the header `Mothtrap-Protocol: 1.3`. It reads the rate limits from
 | `compress` | `true` | Compresses a body larger than 1 KiB with gzip. |
 | `register_error_handlers` | `true` | Registers the three PHP handlers. |
 | `error_types` | `E_ALL` | The PHP errors that the error handler reads. `0` installs no error handler. If the app has an older error handler, see [Quick start](#quick-start). |
-| `capture_error_types` | `0` | The PHP errors that become events. The other errors become breadcrumbs. |
+| `capture_error_types` | `0` | The PHP errors that become events. The other errors become breadcrumbs. If the app has an older error handler, this option needs `error_types` too. |
 | `flush_after_response` | `true` | Closes the PHP session before the send at the end of the process. Under PHP-FPM, it also ends the response before the send. See [A web request](#a-web-request). |
 | `logger` | `error_log()` | `fn (string $message): void`. The SDK logs its own problems here (see [The log lines](#the-log-lines)). Under PHP-FPM, use a logger that writes to a file. A logger that calls `error_log()` or writes to `php://stderr` can lose its lines after the response. Do not use a logger that sends its lines to Mothtrap. |
 | `transport` | the HTTP transport | A `TransportInterface`. `MemoryTransport` keeps the events for the tests of an app. |
@@ -263,6 +271,7 @@ The SDK sends little personal data by default:
 
 - `user` has only `id`. The email, the name and the IP address need an option.
 - `request.headers` has only the allow list. `Authorization`, `Cookie`, `Set-Cookie` and `Proxy-Authorization` are never sent unless you add them by name.
+- No public property of an exception. A property can hold a name, a phone number or a bank account, and the scrubber does not know these values. If your exceptions have no such data, set `send_exception_properties` to `true`. Then the text, the numbers and the booleans of the public properties are in the context `exception`, for example `$orderId`.
 - No request body, no cookies, no environment variables and no frame arguments.
 - The scrubber puts `[Filtered]` in place of the value of each sensitive key (`password`, `token`, `secret`, `session`, `cookie` and more) and of each card number.
 
@@ -289,7 +298,7 @@ The scrubber has these rules in addition to the default PII rules of the server:
 - A frame has the function that holds its line. The throw frame has the function that threw. The oldest frame (the main script) has no function.
 - An app or a framework can turn a PHP warning into an `ErrorException`. Then the first frame is the place of the warning, and the frames of the error handler are not in the event.
 - A fatal error has one frame. With PHP 8.5 and later, it has the full stack, but not when the memory limit is the cause.
-- The public properties of an exception with text, a number or a boolean are in the context `exception`, for example `$orderId`. The SDK reads the stored values and calls no method, no getter and no property hook. The scrubber applies to them. An exception class with its own `__debugInfo()` has no such context.
+- With `send_exception_properties`, the SDK reads the stored values of the public properties. It calls no method, no getter and no property hook. The scrubber applies to the values. An exception class with its own `__debugInfo()` has no such context.
 - PHP 8.4 puts the file of a closure into its name. The SDK makes that path relative to the project root, so a new deploy folder does not change the name.
 - The serializer stops at depth 5, at 1,024 characters for each string and at 100 keys for each array. An event is at most 1 MiB.
 - The serializer reads the data that an object already has in memory. It runs no code of the object, reads no iterator and starts no lazy object. So a log line or an event runs no query, and a generator or a cursor does not move. The next section shows the result for each type.
@@ -470,6 +479,7 @@ The SDK logs its problems with the prefix `[mothtrap]`. Under PHP-FPM, a line ca
 | "The key has a space or a control character" | The value of `MOTHTRAP_KEY` has a line break or a space inside. | Copy the server key again. |
 | "The buffer is full" | The process made more events than `max_buffer_items` or `max_buffer_bytes` before a send. | Call `Mothtrap::flush()` more often, or raise the limit. |
 | "The URL must start with https://" | `MOTHTRAP_URL` uses `http://` for a host that is not internal. | Use `https://`, or an internal host name (see [HTTPS and internal hosts](#https-and-internal-hosts)). |
+| A PHP warning makes no breadcrumb and no event | The app or its framework installed an error handler before `init()`. PHP does not tell its error types, so the SDK installs none. The SDK writes no log line about this. | Set `error_types` to the types of that handler (see [Quick start](#quick-start)). |
 | "The URL has user info" | `MOTHTRAP_URL` has a user name or a password. | Remove them from the URL. |
 
 ## Development

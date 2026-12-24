@@ -59,7 +59,9 @@ final class ErrorHandler
      * not tell the mask of the handler of the app. If the SDK stands in front
      * of that handler, it can call it for an error that it did not ask for.
      * Such a handler often throws, and the app stops. So the SDK leaves the
-     * handler of the app alone, unless the app gives the error types.
+     * handler of the app alone, unless the app gives error_types. The option
+     * capture_error_types is not enough, because it tells what the SDK reports
+     * and not what the older handler wants.
      */
     private function registerErrorHandler(): void
     {

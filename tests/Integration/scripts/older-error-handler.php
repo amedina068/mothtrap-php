@@ -14,7 +14,11 @@ set_error_handler(static function (int $level): void {
 
 require __DIR__ . '/../../../vendor/autoload.php';
 
-Mothtrap\Mothtrap::init(['release' => 'scripts@1.0.0'] + (isset($argv[1]) ? ['error_types' => E_USER_WARNING] : []));
+Mothtrap\Mothtrap::init(['release' => 'scripts@1.0.0'] + match ($argv[1] ?? '') {
+    'same types' => ['error_types' => E_USER_WARNING],
+    'capture' => ['capture_error_types' => E_ALL],
+    default => [],
+});
 ini_set('display_errors', '0');
 ini_set('log_errors', '0');
 echo $undefinedVariable;
