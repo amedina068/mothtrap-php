@@ -26,8 +26,8 @@ final class EventFactory
 
     public function __construct(private readonly Options $options)
     {
-        $this->stacktrace = new StacktraceBuilder($options);
         $this->scrubber = $options->scrub ? new Scrubber($options->scrubFields, $options->scrubAllow) : null;
+        $this->stacktrace = new StacktraceBuilder($options, new SourceReader($this->scrubber), $this->scrubber);
     }
 
     public function stacktrace(): StacktraceBuilder
@@ -58,7 +58,7 @@ final class EventFactory
             $position = count($exceptions);
             $exception = [
                 'type' => Serializer::className($current),
-                'message' => Serializer::cut($current->getMessage(), 8192),
+                'message' => Serializer::cut($current->getMessage(), 8192, $this->scrubber),
                 'frames' => $this->stacktrace->fromThrowable($current),
             ];
             if ($position === 0) {
@@ -83,7 +83,7 @@ final class EventFactory
         }
 
         // For example the order id, but also the name or the phone of a person.
-        $public = $this->options->sendExceptionProperties ? Host::ask(static fn(): array => Serializer::publicScalars($throwable), []) : [];
+        $public = $this->options->sendExceptionProperties ? Host::ask(fn(): array => Serializer::publicScalars($throwable, $this->scrubber), []) : [];
 
         $context = $public + self::codes($throwable);
 
@@ -124,11 +124,11 @@ final class EventFactory
     public function fromMessage(string $template, Level $level = Level::Info, array $params = [], ?string $formatted = null): array
     {
         $params = $this->safeParams($template, $params);
-        $message = ['formatted' => Serializer::cut($formatted ?? self::interpolate($template, $params), 8192)];
+        $message = ['formatted' => Serializer::cut($formatted ?? self::interpolate($template, $params, $this->scrubber), 8192, $this->scrubber)];
         $used = self::placeholderValues($template, $params);
         if ($used !== null) {
-            $message['template'] = Serializer::cut($template, 8192);
-            $message['params'] = Serializer::value($used, 3);
+            $message['template'] = Serializer::cut($template, 8192, $this->scrubber);
+            $message['params'] = Serializer::value($used, 3, $this->scrubber);
         }
         $event = $this->base($level) + ['message' => $message];
         if ($this->options->attachStacktrace) {
@@ -150,7 +150,7 @@ final class EventFactory
      */
     public function formatted(string $template, array $params): string
     {
-        return self::interpolate($template, $this->safeParams($template, $params));
+        return self::interpolate($template, $this->safeParams($template, $params), $this->scrubber);
     }
 
     /**
@@ -188,7 +188,7 @@ final class EventFactory
         return $this->base(Level::Fatal) + [
             'exceptions' => [[
                 'type' => self::errorName($type),
-                'message' => Serializer::cut($message, 8192),
+                'message' => Serializer::cut($message, 8192, $this->scrubber),
                 'mechanism' => ['type' => 'php.shutdown', 'handled' => false, 'synthetic' => true],
                 'frames' => $frames,
             ]],
@@ -219,7 +219,7 @@ final class EventFactory
     /**
      * @param  array<array-key, mixed>  $params
      */
-    public static function interpolate(string $template, array $params): string
+    public static function interpolate(string $template, array $params, ?Scrubber $scrubber = null): string
     {
         if ($params === [] || ! str_contains($template, '{')) {
             return $template;
@@ -227,12 +227,12 @@ final class EventFactory
 
         return preg_replace_callback(
             '/\{([A-Za-z0-9_.]+)\}/',
-            static function (array $match) use ($params): string {
+            static function (array $match) use ($params, $scrubber): string {
                 if (! array_key_exists($match[1], $params)) {
                     return $match[0];
                 }
 
-                return self::stringify($params[$match[1]]);
+                return self::stringify($params[$match[1]], $scrubber);
             },
             $template,
         ) ?? $template;
@@ -278,13 +278,13 @@ final class EventFactory
         return '[' . Serializer::className($value) . ']';
     }
 
-    private static function stringify(mixed $value): string
+    private static function stringify(mixed $value, ?Scrubber $scrubber): string
     {
         return match (true) {
             $value === null => 'null',
             is_bool($value) => $value ? 'true' : 'false',
             is_scalar($value) => (string) $value,
-            $value instanceof \Throwable => Serializer::throwableText($value),
+            $value instanceof \Throwable => Serializer::throwableText($value, scrubber: $scrubber),
             $value instanceof \Stringable => self::text($value),
             $value instanceof \DateTimeInterface => \DateTimeImmutable::createFromInterface($value)->format(\DateTimeInterface::RFC3339),
             is_object($value) => '[' . Serializer::className($value) . ']',

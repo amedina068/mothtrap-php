@@ -71,10 +71,12 @@ final class Serializer
     private const LIST_OUTPUT = ['all', 'toArray', 'toJson', 'jsonSerialize'];
 
     /**
-     * An exception of an HTTP client keeps its request and its answer in these
-     * properties. The extension xdebug adds xdebug_message, a trace in HTML.
+     * An exception of an HTTP client keeps its request and its answer in the
+     * properties with these words, for example "responseBody". "request_id" and
+     * "response_status" are not private. The extension xdebug adds
+     * xdebug_message, a trace in HTML.
      */
-    private const HIDDEN_PROPERTIES = ['config', 'request', 'response', 'headers', 'xdebug_message'];
+    private const HIDDEN_PROPERTIES = '~(?:^|_)(?:configs?|requests?|responses?|headers?|body|bodies)(?:_|$)(?!(?:id|status|status_code|code|method|time|duration|count)$)|^xdebug_message$~';
 
     /**
      * The result of the reflection of each class, because a collection can
@@ -94,6 +96,7 @@ final class Serializer
         private readonly int $maxString = self::MAX_STRING,
         private readonly int $maxKeys = self::MAX_KEYS,
         private readonly int $maxNodes = self::MAX_NODES,
+        private readonly ?Scrubber $scrubber = null,
     ) {
         $this->path = new SplObjectStorage();
     }
@@ -101,28 +104,33 @@ final class Serializer
     /**
      * Serializes one value with a new budget.
      */
-    public static function value(mixed $value, int $maxDepth = self::MAX_DEPTH): mixed
+    public static function value(mixed $value, int $maxDepth = self::MAX_DEPTH, ?Scrubber $scrubber = null): mixed
     {
-        return (new self($maxDepth))->serialize($value);
+        return (new self($maxDepth, scrubber: $scrubber))->serialize($value);
     }
 
     /**
      * Cuts a string to a number of characters. It keeps valid UTF-8.
+     *
+     * @param  Scrubber|null  $scrubber  Its text rules run before the cut. After a cut in "user:password@host", no rule can find the password.
      */
-    public static function cut(string $text, int $max): string
+    public static function cut(string $text, int $max, ?Scrubber $scrubber = null): string
     {
-        if (strlen($text) <= $max) {
+        if (strlen($text) <= $max || (function_exists('mb_strlen') && mb_strlen($text, 'UTF-8') <= $max)) {
             return $text;
         }
-        if (function_exists('mb_substr')) {
-            if (mb_strlen($text, 'UTF-8') <= $max) {
-                return $text;
-            }
 
-            return mb_substr($text, 0, $max - 3, 'UTF-8') . '...';
-        }
+        return self::start($scrubber === null ? $text : $scrubber->scrubStart($text, $max), $max - 3) . '...';
+    }
 
-        return substr($text, 0, $max - 3) . '...';
+    /**
+     * The first characters of a text.
+     *
+     * @internal
+     */
+    public static function start(string $text, int $length): string
+    {
+        return function_exists('mb_substr') ? mb_substr($text, 0, $length, 'UTF-8') : substr($text, 0, $length);
     }
 
     /**
@@ -141,9 +149,9 @@ final class Serializer
      * The class and the message of an exception. Its __toString() also gives
      * the stack trace.
      */
-    public static function throwableText(Throwable $error, int $max = self::MAX_STRING): string
+    public static function throwableText(Throwable $error, int $max = self::MAX_STRING, ?Scrubber $scrubber = null): string
     {
-        return sprintf('%s: %s', self::className($error), self::cut($error->getMessage(), $max));
+        return sprintf('%s: %s', self::className($error), self::cut($error->getMessage(), $max, $scrubber));
     }
 
     public function serialize(mixed $value, int $depth = 1): mixed
@@ -164,7 +172,7 @@ final class Serializer
             };
         }
         if (is_string($value)) {
-            return self::cut($value, $this->maxString);
+            return self::cut($value, $this->maxString, $this->scrubber);
         }
         if (is_resource($value) || gettype($value) === 'resource (closed)') {
             return 'resource(' . get_resource_type($value) . ')';
@@ -201,7 +209,7 @@ final class Serializer
                 }
                 break;
             }
-            $out[$isList ? $count : self::cut((string) $key, 200)] = $this->serialize($item, $depth + 1);
+            $out[$isList ? $count : self::cut((string) $key, 200, $this->scrubber)] = $this->serialize($item, $depth + 1);
             $count++;
         }
 
@@ -227,11 +235,11 @@ final class Serializer
             return '[' . self::className($value) . ']';
         }
         if ($value instanceof Throwable) {
-            return self::throwableText($value, $this->maxString);
+            return self::throwableText($value, $this->maxString, $this->scrubber);
         }
         $text = self::textOf($value);
         if ($text !== null) {
-            return self::cut($text, $this->maxString);
+            return self::cut($text, $this->maxString, $this->scrubber);
         }
         if (isset($this->path[$value])) {
             return '[Recursion]';
@@ -339,7 +347,7 @@ final class Serializer
             }
             $count++;
             if ($count <= $this->maxKeys) {
-                $out[self::cut((string) $name, 200)] = $this->serialize($item, $depth + 1);
+                $out[self::cut((string) $name, 200, $this->scrubber)] = $this->serialize($item, $depth + 1);
             }
         }
         if ($count > $this->maxKeys) {
@@ -352,19 +360,19 @@ final class Serializer
     /**
      * The public properties that hold text, a number or a boolean. It runs no
      * code of the object: no method, no getter and no property hook. A class
-     * with its own __debugInfo() hides data, so it gives nothing. The names of
-     * HIDDEN_PROPERTIES never go out.
+     * with its own __debugInfo() hides data, so it gives nothing. A name with a
+     * word of HIDDEN_PROPERTIES never goes out.
      *
      * @return array<string, bool|float|int|string>
      */
-    public static function publicScalars(object $value): array
+    public static function publicScalars(object $value, ?Scrubber $scrubber = null): array
     {
         $facts = self::inspect($value);
         $out = [];
         foreach ($facts['private'] ? [] : get_mangled_object_vars($value) as $name => $item) {
             if (is_scalar($item) && ! str_starts_with((string) $name, "\0") && ! isset($facts['hooked'][$name])
-                && ! in_array(strtolower((string) $name), self::HIDDEN_PROPERTIES, true)) {
-                $out[self::cut((string) $name, 200)] = is_string($item) ? self::cut($item, self::MAX_STRING) : $item;
+                && ! self::isHidden((string) $name)) {
+                $out[self::cut((string) $name, 200, $scrubber)] = is_string($item) ? self::cut($item, self::MAX_STRING, $scrubber) : $item;
             }
             if (count($out) >= self::MAX_KEYS) {
                 break;
@@ -372,6 +380,12 @@ final class Serializer
         }
 
         return $out;
+    }
+
+    private static function isHidden(string $name): bool
+    {
+        return preg_match(self::HIDDEN_PROPERTIES, Scrubber::splitKey($name)) !== 0
+            || preg_match(self::HIDDEN_PROPERTIES, Scrubber::splitKey($name, false)) !== 0;
     }
 
     /**

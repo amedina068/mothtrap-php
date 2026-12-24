@@ -13,21 +13,24 @@ namespace Mothtrap;
 final class UserFields
 {
     /** The names of a person. A nested "name" is often the name of a plan or of a team, so NAME is only for the first level. */
-    private const NAME = '~^(?:user_?)?names?$~';
+    private const NAME = '~^(?:user_?)?names?_?\d*$~';
 
-    private const PERSON_NAME = '~(?:^|_)(?:(?:first|last|middle|full|given|family|display|maiden|legal|preferred|real|screen|nick|user|sur|fore)_?names?|nombres?|apellidos?)(?:_|$)~';
+    private const PERSON_NAME = '~(?:^|_)(?:(?:first|last|middle|full|given|family|display|maiden|legal|preferred|real|screen|nick|user|sur|fore)_?names?|nombres?|apellidos?)\d*(?:_|$)' . self::NOT_A_FACT . '~';
 
-    private const EMAIL = '~^e?_?mail(?:_?address)?$~';
+    private const EMAIL = '~(?:^|_)(?:e_?)?(?:mails?|mail_?address(?:es)?|correos?)\d*(?:_|$)' . self::NOT_A_FACT . '~';
 
     /** "zip" does not match, because the name is split into its words first. */
     private const IP = '~(?:^|_)(?:ips?\d*|ip_?v[46]|ip_?addr(?:ess(?:es)?)?|remote_?addr(?:ess)?)(?:_|$)~';
 
     /**
      * A phone number, an address and a birth date. No option is for them, so
-     * scrub_allow keeps them. "phone_verified" and "address_id" do not match.
+     * scrub_allow keeps them.
      */
-    private const PRIVATE = '~(?:^|_)(?:(?:tele|cell)?phones?|mobiles?|address(?:es)?|streets?|birth_?days?|birth_?dates?|date_of_birth|dob)\d*(?:_|$)'
-        . '(?!(?:.*_)?(?:id|ids|count|type|status|verified|confirmed|verified_at|confirmed_at|app|os|version)$)~';
+    private const PRIVATE = '~(?:^|_)(?:(?:tele|cell)?phones?|mobiles?|whatsapps?|address(?:es)?|streets?|birth_?days?|birth_?dates?|date_of_birth|dob'
+        . '|telefonos?|celular(?:es)?|movil(?:es)?|direccion(?:es)?|domicilios?|calles?|fecha_(?:de_)?nacimiento|cumpleanos)\d*(?:_|$)' . self::NOT_A_FACT . '~';
+
+    /** "phone_verified", "email_count" and "address_id" do not have the phone number, the email or the address. */
+    private const NOT_A_FACT = '(?!(?:.*_)?(?:id|ids|count|type|status|verified|confirmed|verified_at|confirmed_at|enabled|notifications|frequency|app|os|version)$)';
 
     /** The process writes this many lines or fewer for one event. */
     private const MAX_LINES = 20;
@@ -47,9 +50,13 @@ final class UserFields
     {
         // An object, for example a model, becomes an array here. So the rules
         // also read its names.
-        $fields = Serializer::value(array_filter($fields, static fn(mixed $value): bool => $value !== null), 3);
+        $fields = Serializer::value(array_filter($fields, static fn(mixed $value): bool => $value !== null), 3, $this->scrubber);
+        $fields = is_array($fields) ? $this->filter($fields, true) : [];
+        // The version before did not send these fields. So the app did not
+        // choose to send their secrets when it turned the scrubber off.
+        $scrubbed = $this->options->scrub ? $fields : $this->scrubber->scrubDeep($fields);
 
-        return is_array($fields) ? $this->filter($fields, true) : [];
+        return is_array($scrubbed) ? $scrubbed : [];
     }
 
     /**
@@ -84,7 +91,7 @@ final class UserFields
     {
         $lines = [];
         foreach (array_slice($this->removed, 0, self::MAX_LINES, true) as $name => $option) {
-            $name = $this->scrubber->scrubText(Serializer::cut((string) $name, 64));
+            $name = Serializer::cut($this->scrubber->scrubText(Serializer::cut((string) $name, 200, $this->scrubber)), 64);
             $lines[] = $option === 'scrub_allow'
                 ? "The SDK filtered the field {$name} of the user. The option scrub_allow keeps it."
                 : "The SDK removed the field {$name} of the user. The option {$option} keeps it.";
@@ -121,16 +128,31 @@ final class UserFields
      */
     private function optionFor(string $name, bool $isFirstLevel): ?string
     {
-        // PHP 8 code often writes "IPv4", and splitKey() sees the words "I" and "Pv4".
-        $words = trim((string) preg_replace('/[^a-z0-9]+/', '_', Scrubber::splitKey(str_replace('IPv', 'Ipv', $name))), '_');
+        $plain = strtr($name, ['á' => 'a', 'é' => 'e', 'í' => 'i', 'ó' => 'o', 'ú' => 'u', 'ñ' => 'n', 'Á' => 'A', 'É' => 'E', 'Í' => 'I', 'Ó' => 'O', 'Ú' => 'U', 'Ñ' => 'N']);
+        // The first form has "IPs" and "IPv4" as one word, and the second form splits "IPAddress".
+        $forms = [Scrubber::splitKey($plain, false), Scrubber::splitKey($plain)];
 
         return match (true) {
-            preg_match(self::EMAIL, $words) === 1 => $this->options->sendUserEmail ? null : 'send_user_email',
-            preg_match(self::IP, $words) === 1 => $this->options->sendUserIp ? null : 'send_user_ip',
-            ($isFirstLevel && preg_match(self::NAME, $words) === 1) || preg_match(self::PERSON_NAME, $words) === 1 => $this->options->sendUserName ? null : 'send_user_name',
-            preg_match(self::PRIVATE, $words) === 1 => $this->scrubber->allows($name) ? null : 'scrub_allow',
+            self::has(self::EMAIL, $forms) => $this->options->sendUserEmail ? null : 'send_user_email',
+            self::has(self::IP, $forms) => $this->options->sendUserIp ? null : 'send_user_ip',
+            ($isFirstLevel && self::has(self::NAME, $forms)) || self::has(self::PERSON_NAME, $forms) => $this->options->sendUserName ? null : 'send_user_name',
+            self::has(self::PRIVATE, $forms) => $this->scrubber->allows($name) ? null : 'scrub_allow',
             default => null,
         };
+    }
+
+    /**
+     * @param  list<string>  $forms
+     */
+    private static function has(string $pattern, array $forms): bool
+    {
+        foreach ($forms as $form) {
+            if (preg_match($pattern, trim((string) preg_replace('/[^a-z0-9]+/', '_', $form), '_')) === 1) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private function tell(string $name, mixed $value, string $option): void

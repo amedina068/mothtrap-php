@@ -55,6 +55,8 @@ final class Scrubber
         'signature', 'jwt', 'bearer', 'sessid', 'dsn', 'passphrase', 'credential',
         'encryption_key', 'license_key', 'recovery_code', 'access_code', 'security_code',
         'verification_code', 'contrase', 'passcode', 'otpcode',
+        'accesskey', 'privatekey', 'encryptionkey', 'licensekey', 'creditcard', 'cardnumber',
+        'accesscode', 'securitycode', 'verificationcode', 'recoverycode',
     ];
 
     /**
@@ -69,9 +71,9 @@ final class Scrubber
     /**
      * Short words. They match only a whole part of the key. The parts are
      * split at "_", ".", "[" and "]". So "otp_code" matches and "footprint"
-     * does not.
+     * does not. A part can end with a number, for example "pin2".
      */
-    public const PART_WORDS = ['sig', 'otp', 'pin', 'sid', 'cvc'];
+    public const PART_WORDS = ['sig', 'otp', 'pin', 'sid', 'cvc', 'cvcs', 'ccnumber'];
 
     /**
      * Short words that match only the last part of the key, split as for
@@ -84,7 +86,19 @@ final class Scrubber
      * Two parts, one after the other. So "cc_number" and "cc[number]" match, and
      * "acc_number" and "compass_code" do not.
      */
-    private const PART_PAIRS = ['_pass_code_', '_cc_number_'];
+    private const PART_PAIRS = '~_(?:pass_(?:code|word|phrase)|cc_number)s?\d*_~';
+
+    /**
+     * scrubStart() reads this many more characters than the cut keeps. A secret
+     * can have its end there.
+     */
+    private const CUT_MARGIN = 1024;
+
+    /**
+     * A name and a quoted value with no end. The groups are: the text before
+     * the value, the name and the value.
+     */
+    private const OPEN_VALUE = '~((?<![A-Za-z0-9_.\-\[\]])["\']?([A-Za-z_][A-Za-z0-9_.\-\[\]]*+)["\']?\s*+(?:=>|[=:])\s*+)("(?:[^"\\\\]++|\\\\.)*+\\\\?|\'(?:[^\'\\\\]++|\\\\.)*+\\\\?)$~sD';
 
     /**
      * Very common words. They match only the whole key or its last part
@@ -293,10 +307,12 @@ final class Scrubber
      * and "access_key".
      *
      * @internal
+     *
+     * @param  bool  $acronyms  false keeps "CVCs" and "IPs" as one word. Then "DBPass" is also one word, so a rule must read the two forms.
      */
-    public static function splitKey(string $key): string
+    public static function splitKey(string $key, bool $acronyms = true): string
     {
-        return self::normalizeKey((string) preg_replace('/(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])/', '_', $key));
+        return self::normalizeKey((string) preg_replace($acronyms ? '/(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])/' : '/(?<=[a-z0-9])(?=[A-Z])/', '_', $key));
     }
 
     private function isExtra(string $key): bool
@@ -320,7 +336,15 @@ final class Scrubber
         if (isset($this->allowed[self::exactName($key)])) {
             return false;
         }
-        $split = self::splitKey($key);
+        if (preg_match('/[A-Z]{2}[a-z]/', $key) === 1 && $this->matchesWords($key, self::splitKey($key, false))) {
+            return true;
+        }
+
+        return $this->matchesWords($key, self::splitKey($key));
+    }
+
+    private function matchesWords(string $key, string $split): bool
+    {
         $normal = preg_replace(self::NORMAL_WORDS, '*', self::normalizeKey($key));
         $split = preg_replace(self::NORMAL_WORDS, '*', $split);
         $parts = preg_split('/[_.\[\]]+/', (string) $split, -1, PREG_SPLIT_NO_EMPTY);
@@ -334,12 +358,10 @@ final class Scrubber
                 return true;
             }
         }
-        $path = '_' . implode('_', $parts) . '_';
-        foreach (self::PART_PAIRS as $pair) {
-            if (str_contains($path, $pair)) {
-                return true;
-            }
+        if (preg_match(self::PART_PAIRS, '_' . implode('_', $parts) . '_') !== 0) {
+            return true;
         }
+        $parts = array_filter(array_map(static fn(string $part): string => rtrim($part, '0123456789'), $parts), static fn(string $part): bool => $part !== '');
         $last = (string) array_pop($parts);
         if (array_intersect([...$parts, $last], self::PART_WORDS) !== []
             || (in_array($last, self::LAST_PART_WORDS, true) && ! ($last === 'pass' && end($parts) === 'boarding'))) {
@@ -437,6 +459,34 @@ final class Scrubber
         }
 
         return $this->scrubCardNumbers($this->scrubValues($text));
+    }
+
+    /**
+     * Applies the text rules to the start of a text that the SDK cuts. The
+     * result has enough characters for the cut, except when the rules make the
+     * text shorter.
+     *
+     * @internal
+     *
+     * @param  int  $length  The number of characters that the cut keeps.
+     */
+    public function scrubStart(string $text, int $length): string
+    {
+        $start = Serializer::start($text, $length + 2 * self::CUT_MARGIN);
+        $isWhole = strlen($start) === strlen($text);
+        $start = self::isJsonLike($start) ? $this->scrubJson($start) : $this->scrubText($start);
+        if ($isWhole) {
+            return $start;
+        }
+        $start = preg_replace_callback(
+            self::OPEN_VALUE,
+            fn(array $match): string => $this->isSensitive($match[2]) ? $match[1] . self::FILTERED : $match[0],
+            $start,
+        ) ?? self::NOT_SCRUBBED;
+        // The end can have a part of a secret, for example of an email address.
+        $size = strlen($start) - self::CUT_MARGIN;
+
+        return function_exists('mb_strcut') ? mb_strcut($start, 0, max(0, $size), 'UTF-8') : substr($start, 0, max(0, $size));
     }
 
     /**

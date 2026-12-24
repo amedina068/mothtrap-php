@@ -636,11 +636,11 @@ final class Client
             }
             // The scope keeps a copy, not the live objects (audit P9).
             $copy = [];
-            $serialized = $data === [] ? [] : Serializer::value($data, 3);
+            $serialized = $data === [] ? [] : Serializer::value($data, 3, $this->textScrubber());
             foreach (is_array($serialized) ? $serialized : ['value' => $serialized] as $key => $value) {
                 $copy[(string) $key] = $value;
             }
-            $crumb = Breadcrumb::make($message, $category, $type, $level, $copy);
+            $crumb = Breadcrumb::make($message, $category, $type, $level, $copy, scrubber: $this->textScrubber());
             if ($this->options->beforeBreadcrumb !== null) {
                 $crumb = ($this->options->beforeBreadcrumb)($crumb);
                 if ($crumb === null) {
@@ -1157,6 +1157,15 @@ final class Client
     }
 
     /**
+     * The scrubber for the texts that the SDK cuts, or null when the app
+     * turned the scrubber off.
+     */
+    private function textScrubber(): ?Scrubber
+    {
+        return $this->options->scrub ? $this->scrubber : null;
+    }
+
+    /**
      * Cuts each free-form value to the budget of PROTOCOL.md, section 9.
      *
      * @param  array<mixed>  $event
@@ -1164,15 +1173,16 @@ final class Client
      */
     private function applyBudget(array $event): array
     {
+        $scrubber = $this->textScrubber();
         if (array_key_exists('extra', $event)) {
-            $value = Serializer::value($event['extra']);
+            $value = Serializer::value($event['extra'], scrubber: $scrubber);
             $event['extra'] = is_array($value) ? $value : ['value' => $value];
         }
         if (is_array($event['contexts'] ?? null)) {
             $contexts = [];
             foreach (array_slice($event['contexts'], 0, Serializer::MAX_KEYS, true) as $name => $context) {
                 if (is_array($context)) {
-                    $value = Serializer::value($context, Serializer::MAX_DEPTH - 1);
+                    $value = Serializer::value($context, Serializer::MAX_DEPTH - 1, $scrubber);
                     $contexts[(string) $name] = is_array($value) ? $value : [];
                 }
             }
@@ -1185,7 +1195,7 @@ final class Client
                 if (strlen($key) > 64 || $key === '' || ! (is_scalar($value) || $value === null)) {
                     continue;
                 }
-                $tags[$key] = Serializer::cut(is_bool($value) ? ($value ? 'true' : 'false') : (string) $value, 200);
+                $tags[$key] = Serializer::cut(is_bool($value) ? ($value ? 'true' : 'false') : (string) $value, 200, $scrubber);
             }
             $event['tags'] = $tags;
         }
@@ -1193,7 +1203,7 @@ final class Client
             $fingerprint = [];
             foreach ($event['fingerprint'] as $part) {
                 if (is_scalar($part)) {
-                    $fingerprint[] = Serializer::cut((string) $part, 200);
+                    $fingerprint[] = Serializer::cut((string) $part, 200, $scrubber);
                 }
             }
             $event['fingerprint'] = $fingerprint;
@@ -1206,7 +1216,7 @@ final class Client
             foreach (array_slice(array_values($event['breadcrumbs']), -100) as $crumb) {
                 if (is_array($crumb) && isset($crumb['timestamp'])) {
                     if (isset($crumb['data'])) {
-                        $data = Serializer::value($crumb['data'], 3);
+                        $data = Serializer::value($crumb['data'], 3, $scrubber);
                         $crumb['data'] = is_array($data) ? $data : ['value' => $data];
                     }
                     $crumbs[] = $crumb;
@@ -1215,15 +1225,15 @@ final class Client
             $event['breadcrumbs'] = $crumbs;
         }
         if (is_array($event['request'] ?? null) && array_key_exists('body', $event['request'])) {
-            $event['request']['body'] = Serializer::value($event['request']['body']);
+            $event['request']['body'] = Serializer::value($event['request']['body'], scrubber: $scrubber);
         }
         if (is_array($event['user'] ?? null) && isset($event['user']['data'])) {
-            $data = Serializer::value($event['user']['data'], 3);
+            $data = Serializer::value($event['user']['data'], 3, $scrubber);
             $event['user']['data'] = is_array($data) ? $data : ['value' => $data];
         }
         foreach (['transaction' => 200, 'logger' => 64, 'environment' => 64, 'release' => 200, 'dist' => 64, 'server_name' => 256] as $field => $max) {
             if (isset($event[$field]) && is_string($event[$field])) {
-                $event[$field] = Serializer::cut($event[$field], $max);
+                $event[$field] = Serializer::cut($event[$field], $max, $scrubber);
             }
         }
 

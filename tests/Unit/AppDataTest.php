@@ -325,4 +325,95 @@ final class AppDataTest extends TestCase
         $client->captureException(new LogicException('x'));
         self::assertEquals(['region' => 'mx', 'blue' => 'true', 'n' => '5'], $this->lastEvent($client)['tags']);
     }
+
+    /**
+     * @return iterable<string, array{string}>
+     */
+    public static function longSecrets(): iterable
+    {
+        yield 'the password of a URL' => ['https://bob:PRIVATEPRIVATEPRIVATE@host'];
+        yield 'a value in JSON' => ['{"pass' . 'word":"PRIVATEPRIVATEPRIVATE"}'];
+        yield 'a very long value in JSON' => ['{"pass' . 'word":"' . str_repeat('PRIVATE ', 2000) . '"}'];
+        yield 'an email address' => ['PRIVATEPRIVATEPRIVATE@example.com'];
+    }
+
+    #[DataProvider('longSecrets')]
+    public function test_a_cut_does_not_hide_a_secret_from_the_scrubber(string $secret): void
+    {
+        foreach ([200, 1024, 8192] as $limit) {
+            // The cut is in the first word PRIVATE.
+            $text = str_repeat('é', $limit - 6 - (int) strpos($secret, 'PRIVATE') - 3) . ' ' . $secret;
+            $client = $this->client(['send_exception_properties' => true, 'include_frame_vars' => true]);
+            $client->addBreadcrumb($text, data: ['a' => $text]);
+            $error = new class ($text) extends RuntimeException {
+                public string $note = '';
+            };
+            $error->note = $text;
+            $data = ['extra' => ['a' => $text, 'b' => ['c' => $text], $text => 1], 'contexts' => ['x' => ['y' => $text]], 'tags' => ['t' => $text], 'fingerprint' => [$text], 'transaction' => $text, 'user' => ['id' => 1, 'note' => $text]];
+            $client->captureException($error, fields: $data);
+            $client->captureMessage($text);
+            $client->captureMessage('{a} {b}', 'info', ['a' => $text, 'b' => new RuntimeException($text)]);
+            $client->flush();
+
+            self::assertCount(3, $this->transport->events());
+            foreach ($this->transport->events() as $event) {
+                // The source lines of this file have the words of the test.
+                array_walk_recursive($event, static function (mixed $value, int|string $key) use ($limit): void {
+                    self::assertFalse(str_contains($key . (is_string($value) ? $value : ''), 'éé') && str_contains($key . (is_string($value) ? $value : ''), 'PRI'), "{$key} with {$limit}");
+                });
+            }
+        }
+    }
+
+    public function test_a_long_text_with_no_secret_has_the_same_cut_as_before(): void
+    {
+        $text = str_repeat('A usual text, ñ. ', 1000);
+        $client = $this->client();
+        $client->captureMessage($text, fields: ['extra' => ['a' => $text]]);
+        $event = $this->lastEvent($client);
+
+        self::assertSame(mb_substr($text, 0, 8189) . '...', $event['message']['formatted'] ?? null);
+        self::assertSame(['a' => mb_substr($text, 0, 1021) . '...'], $event['extra'] ?? null);
+    }
+
+    public function test_the_moved_user_fields_have_the_key_rules_also_with_no_scrubber(): void
+    {
+        $client = $this->client(['scrub' => false]);
+        $client->captureMessage('a', fields: [
+            'user' => ['id' => 1, 'plan' => 'pro', 'api_token' => 'x', 'card' => ['pin2' => 'x'], 'data' => ['remember_token' => 'the app wrote this']],
+            'extra' => ['token' => 'the app turned the scrubber off'],
+        ]);
+        $event = $this->lastEvent($client);
+
+        self::assertEquals(['id' => 1, 'data' => ['plan' => 'pro', 'api_token' => '[Filtered]', 'card' => ['pin2' => '[Filtered]'], 'remember_token' => 'the app wrote this']], $event['user'] ?? null);
+        self::assertSame(['token' => 'the app turned the scrubber off'], $event['extra'] ?? null);
+    }
+
+    public function test_the_properties_of_an_exception_have_no_request_and_no_answer(): void
+    {
+        $error = new class ('a') extends RuntimeException {
+            public string $requestHeaders = 'private';
+
+            public string $responseBody = 'private';
+
+            public string $requestBodyValues = 'private';
+
+            public string $response_data = 'private';
+
+            public string $body = 'private';
+
+            public string $HTTPResponse = 'private';
+
+            public string $request_id = 'r1';
+
+            public int $responseStatus = 502;
+
+            public string $somebody = 'usual';
+        };
+        $client = $this->client(['send_exception_properties' => true]);
+        $client->captureException($error);
+        $event = $this->lastEvent($client);
+
+        self::assertEquals(['request_id' => 'r1', 'responseStatus' => 502, 'somebody' => 'usual'], $event['contexts']['exception'] ?? null);
+    }
 }

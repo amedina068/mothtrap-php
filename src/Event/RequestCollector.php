@@ -19,7 +19,12 @@ final class RequestCollector
 
     public const LARGE_BODY = 64 * 1024;
 
-    public function __construct(private readonly Options $options) {}
+    private readonly ?Scrubber $scrubber;
+
+    public function __construct(private readonly Options $options)
+    {
+        $this->scrubber = $options->scrub ? self::scrubber($options) : null;
+    }
 
     /**
      * @param  array<string, mixed>  $server  $_SERVER
@@ -41,7 +46,7 @@ final class RequestCollector
 
         $request = [
             'method' => strtoupper($server['REQUEST_METHOD']),
-            'url' => Serializer::cut($scheme . '://' . $host . $path, 2048),
+            'url' => Serializer::cut($scheme . '://' . $host . $path, 2048, $this->scrubber),
         ];
         $queryData = $this->queryData($query);
         if ($queryData !== []) {
@@ -88,7 +93,7 @@ final class RequestCollector
                 continue;
             }
             if (in_array($lower, $allowed, true)) {
-                $out[self::headerCase($lower)] = Serializer::cut($value, 1024);
+                $out[self::headerCase($lower)] = Serializer::cut($value, 1024, $this->scrubber);
             }
         }
 
@@ -124,7 +129,7 @@ final class RequestCollector
             }
             $name = $prefix === '' ? (string) $key : $prefix . '[' . $key . ']';
             if (is_scalar($value)) {
-                $out[$name] = Serializer::cut((string) $value, 1024);
+                $out[$name] = Serializer::cut((string) $value, 1024, $this->scrubber);
 
                 continue;
             }
@@ -132,7 +137,7 @@ final class RequestCollector
                 continue;
             }
             if (array_is_list($value) && array_filter($value, 'is_scalar') === $value) {
-                $out[$name] = array_map(static fn(mixed $item): string => Serializer::cut((string) $item, 1024), array_slice($value, 0, Serializer::MAX_KEYS));
+                $out[$name] = array_map(fn(mixed $item): string => Serializer::cut((string) $item, 1024, $this->scrubber), array_slice($value, 0, Serializer::MAX_KEYS));
             } elseif ($depth < 3) {
                 $this->flattenQuery($value, $name, $depth + 1, $out);
             } else {
@@ -162,7 +167,7 @@ final class RequestCollector
             return [null, 'too_large'];
         }
         if ($isForm) {
-            return $post === [] ? [null, null] : [Serializer::value($post), null];
+            return $post === [] ? [null, null] : [Serializer::value($post, scrubber: $this->scrubber), null];
         }
         if ($isJson && $readBody !== null) {
             $raw = $readBody();
@@ -171,10 +176,10 @@ final class RequestCollector
             }
             $decoded = json_decode($raw, true);
             if (is_array($decoded)) {
-                return [Serializer::value($decoded), null];
+                return [Serializer::value($decoded, scrubber: $this->scrubber), null];
             }
 
-            return [Serializer::cut($raw, 1024), null];
+            return [Serializer::cut($raw, 1024, $this->scrubber), null];
         }
 
         return [null, 'not_read'];

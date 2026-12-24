@@ -327,22 +327,22 @@ The SDK sends little personal data by default:
 - `user` has `id` and the fields that your app adds, for example `plan`. The SDK moves a field that Mothtrap does not know to `user.data`, with the rules of the table below.
 - The context `exception` has the code of an exception, when it is not 0, and the SQLSTATE of a database error.
 - `request.headers` has only the allow list. `Authorization`, `Cookie`, `Set-Cookie` and `Proxy-Authorization` are never sent unless you add them by name.
-- No public property of an exception. A property can hold a name, a phone number or a bank account, and the scrubber does not know these values. If your exceptions have no such data, set `send_exception_properties` to `true`. Then the text, the numbers and the booleans of the public properties are in the context `exception`, for example `$orderId`. The names `config`, `request`, `response` and `headers` never go out.
+- No public property of an exception. A property can hold a name, a phone number or a bank account, and the scrubber does not know these values. If your exceptions have no such data, set `send_exception_properties` to `true`. Then the text, the numbers and the booleans of the public properties are in the context `exception`, for example `$orderId`. A name with the word `config`, `request`, `response`, `headers` or `body` never goes out, for example `responseBody`.
 - No request body, no cookies, no environment variables and no frame arguments.
 - The scrubber puts `[Filtered]` in place of the value of each sensitive key (`password`, `token`, `secret`, `session`, `cookie` and more) and of each card number.
 
 | Field of the user | Rule |
 |---|---|
-| `email` | It needs `send_user_email`. |
-| `name`, `username`, `first_name`, `last_name`, `full_name`, `nickname` and similar names | They need `send_user_name`. |
+| `email`, `work_email`, `correo` and similar names | They need `send_user_email`. |
+| `name`, `username`, `first_name`, `last_name`, `full_name`, `nickname`, `apellidos` and similar names | They need `send_user_name`. |
 | A name with the word `ip`, `ips`, `ipv4`, `ipv6`, `ip_address` or `remote_addr`, for example `last_login_ip` | It needs `send_user_ip`. |
-| `phone`, `mobile`, `address`, `street`, `birthday`, `birth_date`, `dob` and similar names | The value becomes `[Filtered]`, unless `scrub_allow` has the name. |
+| `phone`, `mobile`, `address`, `street`, `birthday`, `birth_date`, `dob`, `telefono` and similar names | The value becomes `[Filtered]`, unless `scrub_allow` has the name. |
 
-With `debug`, the SDK writes one line for each such field, with the option that keeps it. If your app gives its own `data` in the user, only `email`, `name`, `username` and the IP address need their options there.
+The key rules of the scrubber also apply to the fields that the SDK moves, also with `scrub` set to `false`. With `debug`, the SDK writes one line for each such field, with the option that keeps it. If your app gives its own `data` in the user, only `email`, `name`, `username` and the IP address need their options there.
 
 The scrubber has these rules in addition to the default PII rules of the server:
 
-- More key words. A key that contains `signature`, `jwt`, `bearer`, `sessid`, `dsn`, `passphrase`, `credential`, `encryption_key`, `license_key`, `recovery_code`, `access_code`, `security_code`, `verification_code`, `passcode`, `otpcode` or `contrase` is sensitive. `sig`, `otp`, `pin`, `sid`, `cvc`, `pass_code` and `cc_number` must be whole parts of the key, for example `otp_code`. `pass` and `dbpass` must be the last part, for example `db_pass`. `code`, `key` and `clave` must be the whole key or the part after `.` or `[`, for example `user[code]`. So `status_code`, `cache_key` and `pass_rate` stay.
+- More key words. A key that contains `signature`, `jwt`, `bearer`, `sessid`, `dsn`, `passphrase`, `credential`, `encryption_key`, `license_key`, `recovery_code`, `access_code`, `security_code`, `verification_code`, `passcode`, `otpcode` or `contrase` is sensitive. The words with `_` also match with no separator, for example `accesskey`. `sig`, `otp`, `pin`, `sid`, `cvc`, `pass_code`, `pass_word`, `pass_phrase` and `cc_number` must be whole parts of the key, for example `otp_code` and `pin2`. `pass` and `dbpass` must be the last part, for example `db_pass`. `code`, `key` and `clave` must be the whole key or the part after `.` or `[`, for example `user[code]`. So `status_code`, `cache_key` and `pass_rate` stay.
 - A key in camel case has the same rules, for example `dbPass`, `DBPass` and `accessKey`.
 - These usual names stay: `author` and its forms, for example `author_id`, but not `authorize` or `authorizacion`. A number of tokens or of sessions, for example `token_count` and `session_minutes`. `boarding_pass`.
 - `code` stays when the key before it ends with `country`, `countries`, `currency`, `currencies`, `postal`, `zip`, `error`, `errors`, `status` or `exception`, for example `country[code]`. `key` stays after `sort` and `cache`. This applies to an array and to its JSON text.
@@ -354,6 +354,7 @@ The scrubber has these rules in addition to the default PII rules of the server:
 - `card` and `salt` are normal words, so a key with this name keeps its value. The rule for card numbers applies to the value. If your app has secrets in these keys, add them to `scrub_fields`.
 - Command options. The value of an option with a sensitive name becomes `[Filtered]`, for example `--password=x`, `--token x` and `'--api-key' 'x'`. The SDK does not find a secret in an argument with no name, or in a short option such as `-px`.
 - The free text is the exception messages, `message.formatted`, `message.template`, `message.params`, the fingerprint, the breadcrumb messages, the tag values, the transaction, the request body, the query values, the headers, the cookies, `extra`, the contexts, `user.data`, the data of a breadcrumb and the source lines of the frames.
+- The SDK scrubs a long text before the cut. If the cut is near a secret, the text can be shorter than its limit.
 - PCRE can stop at one of its limits, for example `pcre.backtrack_limit`. Then the whole text becomes `[Filtered: the SDK could not scrub this text]`.
 - A placeholder with a sensitive name, for example `{password}`, gets `[Filtered]` in place of its value.
 - A nested query parameter keeps its key name in the PHP form, for example `user[password]`.
