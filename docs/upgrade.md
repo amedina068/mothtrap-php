@@ -1,0 +1,26 @@
+# Upgrade
+
+The [changelog](../CHANGELOG.md) has all the changes of each version.
+
+## From 0.6 to 0.7 or later
+
+1. Look for a call of `set_error_handler()` that runs before `init()`. If your app has one, the SDK installs no error handler, and `capture_error_types` has no effect. The SDK writes no log line about this.
+2. If you want breadcrumbs or events for the PHP warnings of such an app, set `error_types`. See [Apps with their own error handler](../README.md#apps-with-their-own-error-handler).
+3. Expect some new issues one time. These errors make a new issue: PHP warnings that a handler turns into an exception, fatal errors with PHP 8.5, and exceptions of an anonymous class. Resolve the old issues.
+4. If your code uses the result of `captureEvent()`, accept `null` for an event with no message and no exceptions.
+
+## From rustybar-php 0.1
+
+`mothtrap/mothtrap-php` is the new name of `rustybar/rustybar-php`. Your server key stays the same.
+
+1. Replace the package:
+
+   ```sh
+   composer remove rustybar/rustybar-php
+   composer require mothtrap/mothtrap-php
+   ```
+
+2. Change the namespace `Rustybar\` to `Mothtrap\`. The class `Rustybar\Rustybar` is now `Mothtrap\Mothtrap`.
+3. Rename `RUSTYBAR_URL`, `RUSTYBAR_KEY`, `RUSTYBAR_ENVIRONMENT` and `RUSTYBAR_RELEASE` to `MOTHTRAP_URL`, `MOTHTRAP_KEY`, `MOTHTRAP_ENVIRONMENT` and `MOTHTRAP_RELEASE`.
+
+Until version 1.0.0, the SDK reads an old `RUSTYBAR_*` name when the `MOTHTRAP_*` name is not set. It logs one warning for each old name.
