@@ -4,6 +4,15 @@ All notable changes to `mothtrap/mothtrap-php` (formerly `rustybar/rustybar-php`
 
 ## [Unreleased]
 
+### Fixed
+
+- The scrubber also reads the value of a key that is not sensitive. Before, a secret in such a value stayed in the event, for example `url='https://host/?api_key=x&password=y'`, `{"url":"https:\/\/host\/?password=y"}` and JSON text in a JSON string.
+- The events arrive when a shutdown function of the app calls `exit()` or throws. The SDK then sends them when PHP destroys its objects. Before, all the events of the process were lost. The exception of the shutdown function also makes an event.
+- A memory limit error arrives when many small strings fill the memory. Before, the SDK had no memory to load one of its classes.
+- An `E_USER_ERROR` or an `E_RECOVERABLE_ERROR` that ends the script makes an event, also with no `capture_error_types`. If a handler of the app handles the error, it makes no event.
+- The scrubber keeps a number that starts with `20`, for example the date `2026-12-24 102030457`. No card starts with `20`.
+- If a log message has a secret in such a value, its text changes, and Mothtrap can make a new issue one time.
+
 ## [0.8.0] - 2026-12-24
 
 ### Changed
