@@ -125,7 +125,7 @@ final class ScrubberTest extends TestCase
         $filtered = [
             'ssn', 'user_ssn', 'userSsn', 'userSSN', 'user[ssn]', 'ssn2', 'ssnNumber', 'ssn_last4', 'last4SSN', 'SSNs', 'SSNo', 'SSNumber', 'authorssn',
             // A part starts or ends with the word.
-            'userssn', 'last4ssn', 'ssnlast4', 'ssnhash', 'userssns', 'USERSSN', 'userssnlast4', 'customerssnnumber', 'patientssnhash', 'USERSSNENCRYPTED', 'mysqldsnurl', 'sentrydsnurl', 'CANVASSESSID', 'atlassessid', 'riskassessid', 'mysqldsn', 'MYSQLDSN', 'dbdsn', 'dsnurl', 'replicadsns', 'form[userssn]',
+            'userssn', 'last4ssn', 'ssnlast4', 'ssnhash', 'userssns', 'USERSSN', 'userssnlast4', 'customerssnnumber', 'customerssnid', 'DBSSNID', 'mysqldsnid', 'patientssnhash', 'USERSSNENCRYPTED', 'mysqldsnurl', 'sentrydsnurl', 'CANVASSESSID', 'atlassessid', 'riskassessid', 'mysqldsn', 'MYSQLDSN', 'dbdsn', 'dsnurl', 'replicadsns', 'form[userssn]',
             'dsn', 'DSNs', 'sentry_dsn', 'SENTRY_DSN', 'databaseDsn', 'dsnUrl', 'db[dsn]', 'dsn2',
             'auth', 'authentication', 'authenticated', 'authenticator', 'authenticity_token', 'authentification', 'PHPSESSID', 'sessid', 'assess_session', 'posSession', 'pos_session', 'possession_token',
             'secret', 'secretary_token', 'secretaryToken', 'secretaria_password', 'secretaria[clave]', 'secretaryname', 'secretariado', 'secretAries', 'secret_arial', 'client_secretary_secret',

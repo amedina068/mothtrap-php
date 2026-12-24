@@ -20,7 +20,8 @@ final class ErrorHandler
      */
     public const FATAL_TYPES = E_ERROR | E_PARSE | E_CORE_ERROR | E_CORE_WARNING | E_COMPILE_ERROR | E_COMPILE_WARNING | E_USER_ERROR | E_RECOVERABLE_ERROR;
 
-    private const RESERVED_BYTES = 16 * 1024;
+    /** PHP can ask for a block of 64 KB when it calls a function for the first time. */
+    private const RESERVED_BYTES = 128 * 1024;
 
     private const MEMORY_RAISE_BYTES = 5 * 1024 * 1024;
 

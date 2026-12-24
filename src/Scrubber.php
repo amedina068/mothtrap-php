@@ -97,13 +97,13 @@ final class Scrubber
 
     /**
      * These words match at the start of a part, split as for PART_WORDS, and
-     * after other letters when no vowel follows. So "ssnLast4", "userssn" and
-     * "mysqldsnurl" match. "className" and "goodsnumber" do not match, because
-     * a word with "n" starts after the "s".
+     * after other letters when "url", "enc", "id" or no vowel follows. So
+     * "ssnLast4", "userssn" and "mysqldsnurl" match. "className" and
+     * "goodsnumber" do not match: a word with "n" starts after the "s".
      */
     public const EDGE_WORDS = ['ssn', 'dsn'];
 
-    private const EDGE_PATTERN = '~(?:^|[_.\[\]])[sd]sn|[sd]sn(?:url|enc|[^aeiou]|$)~';
+    private const EDGE_PATTERN = '~(?:^|[_.\[\]])[sd]sn|[sd]sn(?:url|enc|id|[^aeiou]|$)~';
 
     /**
      * Short words that match only the last part of the key, split as for
