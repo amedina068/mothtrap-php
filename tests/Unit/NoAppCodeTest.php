@@ -5,6 +5,11 @@ declare(strict_types=1);
 namespace Mothtrap\Tests\Unit;
 
 use DateTimeImmutable;
+use Illuminate\Support\Collection;
+use Illuminate\Support\Fluent;
+use Illuminate\Support\LazyCollection;
+use Illuminate\Support\Str;
+use Illuminate\Support\Stringable as LaravelStringable;
 use Mothtrap\Client;
 use Mothtrap\Options;
 use Mothtrap\Serializer;
@@ -17,6 +22,10 @@ use Mothtrap\Transport\MemoryTransport;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\RequiresPhp;
 use PHPUnit\Framework\TestCase;
+use Ramsey\Uuid\Uuid;
+use Ramsey\Uuid\UuidInterface;
+use Symfony\Component\Uid\Ulid;
+use Symfony\Component\Uid\UuidV7;
 
 /**
  * The serializer reads the data of an object and runs no code of it. In a
@@ -71,6 +80,55 @@ final class NoAppCodeTest extends TestCase
         self::assertSame($expected, $transport->events()[1]['extra']['object']);
         self::assertSame($expected, $transport->events()[1]['breadcrumbs'][0]['data']['object']);
         self::assertSame([], AppObject::$calls);
+    }
+
+    public function test_the_value_types_of_the_libraries_give_their_text(): void
+    {
+        $uuid = '0193f3a4-7c1e-7b3a-9d52-3f1c2b4a5d6e';
+        $values = [
+            'ramsey' => Uuid::fromString($uuid),
+            'ramsey read' => (static function (UuidInterface $id): UuidInterface {
+                $id->getVersion();
+
+                return $id;
+            })(Uuid::fromString($uuid)),
+            'symfony' => UuidV7::fromString($uuid),
+            'ulid' => Ulid::fromString('01JFSTR7S0F9X5J2Z6Q8W3K4MN'),
+            'stringable' => Str::of('some text'),
+        ];
+        $expected = ['ramsey' => $uuid, 'ramsey read' => $uuid, 'symfony' => $uuid, 'ulid' => '01JFSTR7S0F9X5J2Z6Q8W3K4MN', 'stringable' => 'some text'];
+
+        self::assertSame($expected, Serializer::value($values));
+        self::assertSame(Serializer::MAX_STRING, strlen((string) Serializer::value(Str::of(str_repeat('x', 5000)))));
+    }
+
+    public function test_a_subclass_of_the_app_and_a_broken_value_type_give_the_class_name(): void
+    {
+        $subclass = new class ('x') extends LaravelStringable {
+            public function __toString(): string
+            {
+                throw new \LogicException('the code of the app');
+            }
+        };
+        $broken = Str::of('x');
+        (new \ReflectionProperty(LaravelStringable::class, 'value'))->setValue($broken, new \stdClass());
+
+        self::assertSame(['[' . LaravelStringable::class . '@anonymous]', '[' . LaravelStringable::class . ']'], Serializer::value([$subclass, $broken]));
+    }
+
+    public function test_the_collections_of_laravel(): void
+    {
+        $read = 0;
+        $lazy = LazyCollection::make(static function () use (&$read): \Generator {
+            $read++;
+            yield 1;
+        });
+
+        self::assertSame(
+            ['list' => [1, 2], 'map' => ['a' => 1], 'lazy' => '[' . LazyCollection::class . ']', 'fluent' => '[' . Fluent::class . ']'],
+            Serializer::value(['list' => new Collection([1, 2]), 'map' => new Collection(['a' => 1]), 'lazy' => $lazy, 'fluent' => new Fluent(['a' => 1])]),
+        );
+        self::assertSame(0, $read);
     }
 
     public function test_a_large_collection_gives_its_first_items(): void

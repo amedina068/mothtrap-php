@@ -272,7 +272,7 @@ The scrubber has these rules in addition to the default PII rules of the server:
 - A frame has the function that holds its line. The throw frame has the function that threw. The oldest frame (the main script) has no function.
 - PHP 8.4 puts the file of a closure into its name. The SDK makes that path relative to the project root, so a new deploy folder does not change the name.
 - The serializer stops at depth 5, at 1,024 characters for each string and at 100 keys for each array. An event is at most 1 MiB.
-- The serializer reads the data that an object already has in memory. It calls no method of the object, reads no iterator and starts no lazy object. So a log line or an event runs no query, and a generator or a cursor does not move. The next section shows the result for each type.
+- The serializer reads the data that an object already has in memory. It runs no code of the object, reads no iterator and starts no lazy object. So a log line or an event runs no query, and a generator or a cursor does not move. The next section shows the result for each type.
 - A breadcrumb keeps a serialized copy of its data, not the live objects.
 - A capture inside `before_send`, an event processor or a log handler of the SDK is dropped. So the capture does not recurse.
 
@@ -284,19 +284,22 @@ The scrubber has these rules in addition to the default PII rules of the server:
 | An Eloquent model with its own `getHidden()` or `getVisible()` | The class name |
 | A Laravel collection or paginator | Its first 100 items |
 | A `LazyCollection`, a generator or a cursor | The class name |
-| Any other `JsonSerializable` object, for example a DTO, a `JsonResource`, a UUID object or a `Fluent` | The class name |
+| A UUID or ULID object of `ramsey/uuid` or `symfony/uid`, and a Laravel `Stringable` | Its text. A subclass in your app gives the class name. |
+| Any other `JsonSerializable` object, for example a DTO, a `JsonResource` or a `Fluent` | The class name, also when the object has public properties |
 | A date | The date in RFC 3339 |
 | An enum | Its value, or its name when it has no value |
 | An exception | Its class and its message |
 | Any other object | Its public properties, with no property that has a `get` hook |
 
-The SDK does not call `jsonSerialize()`, because this method can run a query. If the event needs the data of such an object, convert the object in your code:
+The SDK does not call `jsonSerialize()`, because this method can run a query. If the event needs the data of a DTO, give the array to the SDK and not the object:
 
 ```php
-$logger->warning('Order refused', ['order' => $order->jsonSerialize(), 'id' => (string) $uuid]);
+Mothtrap::setExtra('order', $dto->toArray());
 ```
 
-There is one exception. If a message has a placeholder, for example `Order {id} failed`, the SDK calls `__toString()` of the object for `{id}`. It does not do this for a model, a collection or a paginator.
+If the DTO has no `toArray()`, use `$dto->jsonSerialize()`. This code runs at each call, also when the SDK does not send the event.
+
+If a message has a placeholder, for example `Order {id} failed`, the SDK calls `__toString()` of the object for `{id}`. It does not do this for a model, a collection or a paginator.
 
 ## When Mothtrap is down
 

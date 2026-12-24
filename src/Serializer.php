@@ -27,7 +27,8 @@ use UnitEnum;
  * The serializer reads the data that an object already has in memory. It runs
  * no code of the object: no method, no iterator, no __get() and no property
  * hook, and it does not start a lazy object. So it cannot run a query, move a
- * cursor or change the app (audit P8).
+ * cursor or change the app (audit P8). TEXT_TYPES has the only exception: the
+ * __toString() of three libraries, which only gives the text of the value.
  */
 final class Serializer
 {
@@ -40,6 +41,17 @@ final class Serializer
     public const MAX_NODES = 2500;
 
     public const TRUNCATED = '[Truncated]';
+
+    /**
+     * The value types that become their text, and the namespace of their
+     * library. The class of the object must be in this namespace, so the
+     * __toString() of a subclass of the app does not run.
+     */
+    private const TEXT_TYPES = [
+        'Ramsey\Uuid\UuidInterface' => 'Ramsey\Uuid\\',
+        'Symfony\Component\Uid\AbstractUid' => 'Symfony\Component\Uid\\',
+        'Illuminate\Support\Stringable' => 'Illuminate\Support\\',
+    ];
 
     private int $nodes = 0;
 
@@ -177,6 +189,10 @@ final class Serializer
         if ($value instanceof Throwable) {
             return sprintf('%s: %s', self::className($value), self::cut($value->getMessage(), $this->maxString));
         }
+        $text = self::textOf($value);
+        if ($text !== null) {
+            return self::cut($text, $this->maxString);
+        }
         if (isset($this->path[$value])) {
             return '[Recursion]';
         }
@@ -187,6 +203,24 @@ final class Serializer
         } finally {
             unset($this->path[$value]);
         }
+    }
+
+    /**
+     * The text of a value type, for example a UUID. Null for any other object.
+     */
+    private static function textOf(object $value): ?string
+    {
+        foreach (self::TEXT_TYPES as $type => $namespace) {
+            if ($value instanceof $type && str_starts_with($value::class, $namespace)) {
+                try {
+                    return (string) $value;
+                } catch (Throwable) {
+                    return '[' . self::className($value) . ']';
+                }
+            }
+        }
+
+        return null;
     }
 
     /**

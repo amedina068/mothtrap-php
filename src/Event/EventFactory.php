@@ -205,9 +205,8 @@ final class EventFactory
 
     /**
      * The app puts the object in the text of the message, so its __toString()
-     * runs. This is the only method of an object that the SDK calls. A model,
-     * a collection and a paginator read data or render a view there, so they
-     * give their class name.
+     * runs. A model, a collection and a paginator read data or render a view
+     * there, so they give their class name.
      */
     private static function text(\Stringable $value): string
     {

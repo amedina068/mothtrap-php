@@ -4,24 +4,28 @@ All notable changes to `mothtrap/mothtrap-php` (formerly `rustybar/rustybar-php`
 
 ## [Unreleased]
 
-### Fixed
+The serializer runs no code of the app. The README section "Objects in the data" has the result for each type of object. This release has breaking changes. It speaks protocol 1.3, as 0.5.0.
 
-- The serializer runs no code of the app. Before, a breadcrumb or an event with a collection, a paginator or a `JsonSerializable` object called `jsonSerialize()`, `count()` or the iterator of the object. With Laravel, `Log::debug('x', ['orders' => $orders])` ran the accessors of each model and one query for each relation, also in a healthy request. A `LazyCollection` read the full table.
-- A property hook does not run, and a lazy object of PHP 8.4 does not start.
-- The rule of `$visible` applies to an Eloquent model. Before, only `$hidden` applied.
-- If `__toString()` of an object in a message placeholder throws, the SDK sends the event with the class name of the object. Before, the event was lost.
+### Breaking changes
 
-### Changed
-
-- A `JsonSerializable` object that is not a model, a collection or a paginator becomes its class name. Examples are a DTO, a UUID object, a `Fluent` and a `MessageBag`. If the event needs the data, call `jsonSerialize()` or cast the object to a string in your code. The README section "Objects in the data" has the result for each type.
-- A model in a collection gives its attributes. Before, it gave the result of `toArray()`, with the accessors, the casts and the loaded relations.
+- A `JsonSerializable` object becomes its class name, for example a DTO, a `JsonResource`, a `Fluent` or a `MessageBag`. Before, the event had the result of `jsonSerialize()`. If the event needs the data, give the array to the SDK, for example `$dto->toArray()`. Models, collections, paginators, UUID and ULID objects and a Laravel `Stringable` still give their data.
+- A model in a collection gives its attributes, as the database has them. Before, it gave the result of `toArray()`, with the accessors, the casts and the loaded relations.
 - A paginator gives its items. Before, it also gave the page numbers and the URLs.
 - An Eloquent model with its own `getHidden()` or `getVisible()` becomes its class name.
+- A `LazyCollection` becomes its class name. Before, the SDK read its rows.
+- A property with a `get` hook is not in the event.
 - `Serializer::safely()` is removed. The serializer is always in that mode.
 
 ### Added
 
 - The scrubber filters the value of a command option with a sensitive name, for example `--password=x` and `--token x`. A sentence about an option stays, for example `The --token option is required`.
+
+### Fixed
+
+- A breadcrumb or an event with an object runs no query. Before, the SDK called `jsonSerialize()`, `count()` or the iterator of the object. With Laravel, `Log::debug('x', ['orders' => $orders])` ran the accessors and the queries of each model, also in a healthy request. A `LazyCollection` read the full table.
+- A lazy object of PHP 8.4 does not start.
+- The rule of `$visible` applies to an Eloquent model. Before, only `$hidden` applied.
+- If `__toString()` of an object in a message placeholder throws, the SDK sends the event with the class name of the object. Before, the event was lost.
 
 ## [0.5.0] - 2026-12-23
 
