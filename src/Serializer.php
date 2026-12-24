@@ -6,9 +6,12 @@ namespace Mothtrap;
 
 use BackedEnum;
 use Closure;
-use Countable;
+use DateTimeImmutable;
 use DateTimeInterface;
 use JsonSerializable;
+use PropertyHookType;
+use ReflectionMethod;
+use ReflectionProperty;
 use SplObjectStorage;
 use Throwable;
 use Traversable;
@@ -20,6 +23,11 @@ use UnitEnum;
  * 100 keys for each array or object, and at a total number of values. It
  * never walks more of the input than the budget allows, so a very large
  * object graph costs little memory.
+ *
+ * The serializer reads the data that an object already has in memory. It runs
+ * no code of the object: no method, no iterator, no __get() and no property
+ * hook, and it does not start a lazy object. So it cannot run a query, move a
+ * cursor or change the app (audit P8).
  */
 final class Serializer
 {
@@ -32,12 +40,6 @@ final class Serializer
     public const MAX_NODES = 2500;
 
     public const TRUNCATED = '[Truncated]';
-
-    /**
-     * True while the SDK captures a fatal error at shutdown. Then the
-     * serializer runs no code of the app (audit P8).
-     */
-    private static bool $safe = false;
 
     private int $nodes = 0;
 
@@ -59,27 +61,6 @@ final class Serializer
     public static function value(mixed $value, int $maxDepth = self::MAX_DEPTH): mixed
     {
         return (new self($maxDepth))->serialize($value);
-    }
-
-    /**
-     * Runs the callback in the safe mode: the serializer calls no method of
-     * an object of the app, for example jsonSerialize() or count(). It reads
-     * only the public properties. The fatal-error path at shutdown uses it.
-     *
-     * @template T
-     *
-     * @param  callable(): T  $callback
-     * @return T
-     */
-    public static function safely(callable $callback): mixed
-    {
-        $previous = self::$safe;
-        self::$safe = true;
-        try {
-            return $callback();
-        } finally {
-            self::$safe = $previous;
-        }
     }
 
     /**
@@ -181,7 +162,7 @@ final class Serializer
             return 'Closure';
         }
         if ($value instanceof DateTimeInterface) {
-            return $value->format(DateTimeInterface::RFC3339_EXTENDED);
+            return $this->serializeDate($value);
         }
         if ($value instanceof BackedEnum) {
             return $value->value;
@@ -202,89 +183,133 @@ final class Serializer
 
         $this->path[$value] = true;
         try {
-            if (! self::$safe) {
-                try {
-                    $special = $this->serializeAppObject($value, $depth);
-                } catch (Throwable) {
-                    return '[' . self::className($value) . ']';
-                }
-                if ($special !== null) {
-                    return $special;
-                }
-            }
-
-            $properties = get_object_vars($value);
-            if ($properties === [] || $value instanceof JsonSerializable) {
-                return '[' . self::className($value) . ']';
-            }
-
-            return ['__class' => self::className($value)] + $this->serializeArray($properties, $depth);
+            return $this->serializeProperties($value, get_mangled_object_vars($value), $depth);
         } finally {
             unset($this->path[$value]);
         }
     }
 
     /**
-     * Serializes an object with methods of the app, with a cost limit
-     * (audit P8). Returns null when the object has no special form.
-     *
-     * - An Eloquent model gives its attributes, with no hidden attribute.
-     *   The serializer does not call toArray(), so no accessor and no
-     *   relation runs a query.
-     * - A Countable object with more than 100 items gives its first 100
-     *   items through its iterator. The serializer does not call
-     *   jsonSerialize(), so a large collection costs little memory.
-     * - Any other JsonSerializable object gives jsonSerialize().
+     * A subclass can have its own format(), so a copy of PHP does the work.
      */
-    private function serializeAppObject(object $value, int $depth): mixed
+    private function serializeDate(DateTimeInterface $value): string
     {
-        // An Eloquent model, by its methods. The core package does not need
-        // Laravel.
-        if ($value instanceof \ArrayAccess && method_exists($value, 'getConnectionName') && method_exists($value, 'getAttributes') && method_exists($value, 'getHidden')) {
-            $attributes = $value->getAttributes();
-            $hidden = $value->getHidden();
-            if (is_array($attributes)) {
-                if (is_array($hidden)) {
-                    $attributes = array_diff_key($attributes, array_flip(array_filter($hidden, 'is_string')));
-                }
-
-                return ['__class' => self::className($value)] + $this->serializeArray($attributes, $depth);
-            }
+        try {
+            return DateTimeImmutable::createFromInterface($value)->format(DateTimeInterface::RFC3339_EXTENDED);
+        } catch (Throwable) {
+            // The constructor of the subclass did not call its parent.
+            return '[' . self::className($value) . ']';
         }
-        if ($value instanceof Countable && $value instanceof JsonSerializable && count($value) > $this->maxKeys) {
-            if (! $value instanceof Traversable) {
-                return sprintf('[%s with %d items]', self::className($value), count($value));
-            }
-            $items = [];
-            foreach ($value as $key => $item) {
-                if (count($items) >= $this->maxKeys) {
-                    break;
-                }
-                $items[] = [$key, $item];
-            }
-            $isList = true;
-            foreach ($items as $index => [$key]) {
-                if ($key !== $index) {
-                    $isList = false;
-                    break;
-                }
-            }
-            $array = [];
-            foreach ($items as [$key, $item]) {
-                $array[$isList ? count($array) : (is_int($key) || is_string($key) ? $key : count($array))] = $item;
-            }
-            $out = $this->serializeArray($array, $depth);
-            $more = count($value) - count($items);
-            if ($isList) {
-                $out[] = sprintf('[%d more items]', $more);
-            } else {
-                $out['...'] = sprintf('[%d more keys]', $more);
-            }
+    }
 
-            return $out;
+    /**
+     * - An Eloquent model gives its attributes, as the database has them.
+     * - A JsonSerializable collection or paginator gives its items.
+     * - Any other JsonSerializable object gives its class name. Its
+     *   jsonSerialize() is code of the app, and its public properties can have
+     *   data that jsonSerialize() hides.
+     * - Any other object gives its public properties.
+     *
+     * @param  array<array-key, mixed>  $properties  All the properties, with the names of get_mangled_object_vars().
+     */
+    private function serializeProperties(object $value, array $properties, int $depth): mixed
+    {
+        $class = self::className($value);
+        if (self::isModel($value)) {
+            $attributes = self::modelAttributes($value, $properties);
+
+            return $attributes === null ? '[' . $class . ']' : ['__class' => $class] + $this->serializeArray($attributes, $depth);
         }
         if ($value instanceof JsonSerializable) {
-            return $this->serialize($value->jsonSerialize(), $depth);
+            $items = $value instanceof Traversable ? self::items($properties) : null;
+
+            return match (true) {
+                is_array($items) => $this->serializeArray($items, $depth),
+                // A paginator has its items in a collection.
+                $items instanceof Traversable => $this->serializeObject($items, $depth),
+                default => '[' . $class . ']',
+            };
+        }
+        $public = array_filter($properties, static fn(int|string $name): bool => self::isReadable($value, (string) $name), ARRAY_FILTER_USE_KEY);
+
+        return $public === [] ? '[' . $class . ']' : ['__class' => $class] + $this->serializeArray($public, $depth);
+    }
+
+    /**
+     * True for a public property. A property with a get hook gives another
+     * value than the stored one, and the hook is code of the app.
+     */
+    private static function isReadable(object $value, string $name): bool
+    {
+        if (str_starts_with($name, "\0")) {
+            return false;
+        }
+
+        if (PHP_VERSION_ID < 80400) {
+            return true;
+        }
+
+        return ! (new ReflectionProperty($value, $name))->hasHook(PropertyHookType::Get);
+    }
+
+    /**
+     * True for an Eloquent model. It is known by its methods, because the core
+     * package does not need Laravel.
+     */
+    public static function isModel(object $value): bool
+    {
+        return $value instanceof \ArrayAccess
+            && method_exists($value, 'getConnectionName')
+            && method_exists($value, 'getAttributes')
+            && method_exists($value, 'getHidden');
+    }
+
+    /**
+     * The attributes of a model, with the rules of $visible and $hidden. Null
+     * when the app has its own getHidden() or getVisible(). Then only the code
+     * of the app knows which attributes are private.
+     *
+     * @param  array<array-key, mixed>  $properties
+     * @return array<array-key, mixed>|null
+     */
+    private static function modelAttributes(object $model, array $properties): ?array
+    {
+        foreach (['getHidden', 'getVisible'] as $method) {
+            if (method_exists($model, $method) && (new ReflectionMethod($model, $method))->hasPrototype()) {
+                return null;
+            }
+        }
+        $attributes = $properties["\0*\0attributes"] ?? null;
+        if (! is_array($attributes)) {
+            return null;
+        }
+        $visible = self::names($properties["\0*\0visible"] ?? null);
+        if ($visible !== []) {
+            $attributes = array_intersect_key($attributes, $visible);
+        }
+
+        return array_diff_key($attributes, self::names($properties["\0*\0hidden"] ?? null));
+    }
+
+    /**
+     * @return array<array-key, int>
+     */
+    private static function names(mixed $names): array
+    {
+        return is_array($names) ? array_flip(array_filter($names, 'is_string')) : [];
+    }
+
+    /**
+     * The value of the property "items", public or not.
+     *
+     * @param  array<array-key, mixed>  $properties
+     */
+    private static function items(array $properties): mixed
+    {
+        foreach ($properties as $name => $value) {
+            if ($name === 'items' || str_ends_with((string) $name, "\0items")) {
+                return $value;
+            }
         }
 
         return null;

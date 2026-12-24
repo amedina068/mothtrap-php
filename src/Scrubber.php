@@ -18,6 +18,7 @@ namespace Mothtrap;
  *
  * - More key words: SDK_WORDS, PART_WORDS and KEY_WORDS.
  * - Value patterns for free text (VALUE_PATTERNS and the key=value rule).
+ * - The values of command options with a sensitive name (CommandLine).
  * - Token-like parts of a URL path.
  */
 final class Scrubber
@@ -232,8 +233,8 @@ final class Scrubber
 
     /**
      * Applies the text rules to free text, for example an exception message:
-     * the value patterns, the key=value rule, the email rule and the card
-     * rule.
+     * the value patterns, the key=value rule, the rule for command options, the
+     * email rule and the card rule.
      */
     public function scrubText(string $text): string
     {
@@ -363,6 +364,9 @@ final class Scrubber
         }
         if (strpbrk($text, '=:') !== false) {
             $text = $this->scrubKeyValues($text);
+        }
+        if (str_contains($text, '--')) {
+            $text = (new CommandLine($this))->filter($text);
         }
         if (str_contains($text, '@')) {
             $text = preg_replace(self::EMAIL_PATTERN, self::FILTERED, $text) ?? self::NOT_SCRUBBED;

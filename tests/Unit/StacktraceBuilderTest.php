@@ -6,7 +6,6 @@ namespace Mothtrap\Tests\Unit;
 
 use Mothtrap\Event\StacktraceBuilder;
 use Mothtrap\Options;
-use Mothtrap\Tests\Fixtures\CountingCollection;
 use Mothtrap\Tests\Fixtures\Thrower;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
@@ -168,21 +167,32 @@ final class StacktraceBuilderTest extends TestCase
 
     public function test_a_very_long_stack_reads_no_arguments_of_the_frames_that_it_skips(): void
     {
-        $collection = new CountingCollection(['a']);
-        $recurse = static function (int $depth, CountingCollection $items) use (&$recurse): void {
+        // The serializer reads 2,500 values of this argument for each frame.
+        $argument = array_fill(0, 100, range(1, 100));
+        $recurse = static function (int $depth, array $items) use (&$recurse): void {
             $depth === 0 ? throw new \RuntimeException('deep') : $recurse($depth - 1, $items);
+        };
+        $builder = $this->builder(['include_frame_vars' => true]);
+        $build = function (int $depth) use ($recurse, $argument, $builder): array {
+            $error = $this->caught(static fn() => $recurse($depth, $argument));
+            $start = getrusage();
+            $frames = $builder->fromThrowable($error);
+            $end = getrusage();
+
+            return [$frames, ($end['ru_utime.tv_sec'] - $start['ru_utime.tv_sec']) * 1_000_000 + $end['ru_utime.tv_usec'] - $start['ru_utime.tv_usec']];
         };
         $old = (string) ini_set('zend.exception_ignore_args', '0');
         try {
-            $error = $this->caught(static fn() => $recurse(2_000, $collection));
+            [, $short] = $build(StacktraceBuilder::MAX_FRAMES);
+            [$frames, $long] = $build(5_000);
         } finally {
             ini_set('zend.exception_ignore_args', $old);
         }
-        $frames = $this->builder(['include_frame_vars' => true])->fromThrowable($error);
 
         self::assertCount(StacktraceBuilder::MAX_FRAMES, $frames);
-        self::assertGreaterThan(0, $collection->serialized);
-        self::assertLessThanOrEqual(StacktraceBuilder::MAX_FRAMES, $collection->serialized);
+        self::assertCount(100, $frames[0]['vars'][1] ?? $frames[1]['vars'][1] ?? []);
+        // All the frames of the long stack take 20 times longer.
+        self::assertLessThan(5 * $short, $long);
         self::assertSame(__FILE__, (string) realpath(dirname(__DIR__, 2) . '/' . $frames[0]['file']));
         self::assertArrayNotHasKey('function', $frames[StacktraceBuilder::MAX_FRAMES - 1]);
     }

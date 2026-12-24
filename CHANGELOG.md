@@ -4,6 +4,25 @@ All notable changes to `mothtrap/mothtrap-php` (formerly `rustybar/rustybar-php`
 
 ## [Unreleased]
 
+### Fixed
+
+- The serializer runs no code of the app. Before, a breadcrumb or an event with a collection, a paginator or a `JsonSerializable` object called `jsonSerialize()`, `count()` or the iterator of the object. With Laravel, `Log::debug('x', ['orders' => $orders])` ran the accessors of each model and one query for each relation, also in a healthy request. A `LazyCollection` read the full table.
+- A property hook does not run, and a lazy object of PHP 8.4 does not start.
+- The rule of `$visible` applies to an Eloquent model. Before, only `$hidden` applied.
+- If `__toString()` of an object in a message placeholder throws, the SDK sends the event with the class name of the object. Before, the event was lost.
+
+### Changed
+
+- A `JsonSerializable` object that is not a model, a collection or a paginator becomes its class name. Examples are a DTO, a UUID object, a `Fluent` and a `MessageBag`. If the event needs the data, call `jsonSerialize()` or cast the object to a string in your code. The README section "Objects in the data" has the result for each type.
+- A model in a collection gives its attributes. Before, it gave the result of `toArray()`, with the accessors, the casts and the loaded relations.
+- A paginator gives its items. Before, it also gave the page numbers and the URLs.
+- An Eloquent model with its own `getHidden()` or `getVisible()` becomes its class name.
+- `Serializer::safely()` is removed. The serializer is always in that mode.
+
+### Added
+
+- The scrubber filters the value of a command option with a sensitive name, for example `--password=x` and `--token x`. A sentence about an option stays, for example `The --token option is required`.
+
 ## [0.5.0] - 2026-12-23
 
 A Mothtrap server that is down or slow does not make the app slow. The SDK obeys the outage rules of the protocol tag `protocol-v1.3.2`. The README section "When Mothtrap is down" describes them. This release has breaking changes. It speaks protocol 1.3, as 0.4.0.

@@ -115,6 +115,8 @@ final class ScrubberTest extends TestCase
         yield 'json pair' => ['{"api_key": "abc", "name": "Ana"}', '{"api_key": "[Filtered]", "name": "Ana"}'];
         yield 'url user info' => ['redis://app:s3cret@cache.internal:6379 refused', 'redis://app:[Filtered]@cache.internal:6379 refused'];
         yield 'card' => ['card 4111 1111 1111 1111 end', 'card [Filtered] end'];
+        yield 'command option' => ['mysqldump --user=app --password=hunter2 shop', 'mysqldump --user=app --password=[Filtered] shop'];
+        yield 'command option with a key and a value' => ["x --token pwd = 'hunter2'", "x --token [Filtered] = '[Filtered]'"];
         yield 'plain text' => ['Order 42 failed at step 3: timeout', 'Order 42 failed at step 3: timeout'];
     }
 
@@ -180,6 +182,10 @@ final class ScrubberTest extends TestCase
             $text = '';
             for ($length = mt_rand(1, 14); $length > 0; $length--) {
                 $text .= $pieces[mt_rand(0, $last)];
+            }
+            if (str_contains($text, '--')) {
+                // Version 0.4.0 had no rule for command options.
+                continue;
             }
             $expected = ReferenceScrubber::scrubText($text, $scrubber);
             $changed += $expected === $text ? 0 : 1;

@@ -62,12 +62,6 @@ final class SerializerTest extends TestCase
             'nan' => NAN,
             'resource' => $handle,
             'exception' => new \RuntimeException('boom'),
-            'json' => new class implements \JsonSerializable {
-                public function jsonSerialize(): array
-                {
-                    return ['a' => 1];
-                }
-            },
         ]);
 
         self::assertSame('error', $out['enum']);
@@ -76,19 +70,6 @@ final class SerializerTest extends TestCase
         self::assertSame('NAN', $out['nan']);
         self::assertSame('resource(stream)', $out['resource']);
         self::assertSame('RuntimeException: boom', $out['exception']);
-        self::assertSame(['a' => 1], $out['json']);
-    }
-
-    public function test_a_failing_json_serializable_becomes_its_class_name(): void
-    {
-        $object = new class implements \JsonSerializable {
-            public function jsonSerialize(): mixed
-            {
-                throw new \LogicException('no');
-            }
-        };
-
-        self::assertStringEndsWith('@anonymous]', (string) Serializer::value($object));
     }
 
     public function test_a_very_large_object_graph_costs_little_memory(): void

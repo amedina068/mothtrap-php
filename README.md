@@ -259,6 +259,7 @@ The scrubber has these rules in addition to the default PII rules of the server:
 
 - More key words. A key that contains `signature`, `jwt`, `bearer`, `sessid` or `dsn` is sensitive. `sig`, `otp`, `pin` and `sid` must be a whole part of the key, for example `otp_code`. `code` and `key` must be the whole key or its last part, for example `user[code]`. So `status_code` and `cache_key` stay.
 - Value patterns for free text. These values become `[Filtered]`: an email address, a `Bearer` token, a JSON Web Token, a Mothtrap key (`mts_`, `mtp_`, `rbs_` or `rbp_`), a bcrypt or Argon2 hash, the password in `scheme://user:password@host`, and the value of `key=value` or `"key": "value"` with a sensitive key.
+- Command options. The value of an option with a sensitive name becomes `[Filtered]`, for example `--password=x`, `--token x` and `'--api-key' 'x'`. The SDK does not find a secret in an argument with no name, or in a short option such as `-px`.
 - The free text is the exception messages, `message.formatted`, `message.params`, the breadcrumb messages, the tag values, the transaction, the request body, the query values, the headers, the cookies, `extra`, the contexts, `user.data`, the data of a breadcrumb and the source lines of the frames.
 - PCRE can stop at one of its limits, for example `pcre.backtrack_limit`. Then the whole text becomes `[Filtered: the SDK could not scrub this text]`.
 - A placeholder with a sensitive name, for example `{password}`, gets `[Filtered]` in place of its value.
@@ -271,11 +272,31 @@ The scrubber has these rules in addition to the default PII rules of the server:
 - A frame has the function that holds its line. The throw frame has the function that threw. The oldest frame (the main script) has no function.
 - PHP 8.4 puts the file of a closure into its name. The SDK makes that path relative to the project root, so a new deploy folder does not change the name.
 - The serializer stops at depth 5, at 1,024 characters for each string and at 100 keys for each array. An event is at most 1 MiB.
-- The serializer reads an Eloquent model through its attributes, with no hidden attribute. It does not call `toArray()`, so no accessor or relation runs a query.
-- A `Countable` object with more than 100 items gives its first 100 items. The serializer does not call its `jsonSerialize()`.
-- For a fatal error at shutdown, the serializer calls no method of the objects of the app. It reads only their public properties.
+- The serializer reads the data that an object already has in memory. It calls no method of the object, reads no iterator and starts no lazy object. So a log line or an event runs no query, and a generator or a cursor does not move. The next section shows the result for each type.
 - A breadcrumb keeps a serialized copy of its data, not the live objects.
 - A capture inside `before_send`, an event processor or a log handler of the SDK is dropped. So the capture does not recurse.
+
+### Objects in the data
+
+| Object | What the event has |
+|---|---|
+| An Eloquent model | Its attributes, as the database has them, with the rules of `$hidden` and `$visible`. No accessor, no cast and no relation. |
+| An Eloquent model with its own `getHidden()` or `getVisible()` | The class name |
+| A Laravel collection or paginator | Its first 100 items |
+| A `LazyCollection`, a generator or a cursor | The class name |
+| Any other `JsonSerializable` object, for example a DTO, a `JsonResource`, a UUID object or a `Fluent` | The class name |
+| A date | The date in RFC 3339 |
+| An enum | Its value, or its name when it has no value |
+| An exception | Its class and its message |
+| Any other object | Its public properties, with no property that has a `get` hook |
+
+The SDK does not call `jsonSerialize()`, because this method can run a query. If the event needs the data of such an object, convert the object in your code:
+
+```php
+$logger->warning('Order refused', ['order' => $order->jsonSerialize(), 'id' => (string) $uuid]);
+```
+
+There is one exception. If a message has a placeholder, for example `Order {id} failed`, the SDK calls `__toString()` of the object for `{id}`. It does not do this for a model, a collection or a paginator.
 
 ## When Mothtrap is down
 
@@ -424,7 +445,7 @@ scripts/fetch-protocol.sh
 |---|---|
 | Tests | `vendor/bin/phpunit` |
 | Format | `vendor/bin/pint --test` |
-| Static analysis (level max) | `vendor/bin/phpstan analyse` |
+| Static analysis (level max), with PHP 8.4 or later | `vendor/bin/phpstan analyse` |
 | Version and CHANGELOG | `php scripts/check-version.php` |
 | Contract suite | `node .mothtrap-protocol/contract/runner/run.mjs --root .` |
 
