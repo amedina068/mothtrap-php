@@ -10,6 +10,7 @@ The serializer runs no code of the app. The README section "Objects in the data"
 
 - A `JsonSerializable` object becomes its class name, for example a DTO, a `JsonResource`, a `Fluent` or a `MessageBag`. Before, the event had the result of `jsonSerialize()`. If the event needs the data, give the array to the SDK, for example `$dto->toArray()`. Models, collections, paginators, UUID and ULID objects and a Laravel `Stringable` still give their data.
 - A model in a collection gives its attributes, as the database has them. Before, it gave the result of `toArray()`, with the accessors, the casts and the loaded relations.
+- An attribute of a model with an accessor gives `[Accessor]`. An attribute with a cast class of the app gives `[Cast]`, and an attribute with an `encrypted` cast gives `[Encrypted]`. The accessor or the cast can hide the value of the database, and the SDK does not run it.
 - A paginator gives its items. Before, it also gave the page numbers and the URLs.
 - A model, a collection or a paginator that hides data with its own code becomes its class name, for example a model with its own `toArray()` or `getHidden()`. The README section "Objects in the data" has the list of the methods.
 - An object of a class with its own `__debugInfo()` becomes its class name. Before, the event had its public properties, also the ones that `__debugInfo()` hides.

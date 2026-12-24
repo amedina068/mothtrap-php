@@ -281,7 +281,7 @@ The scrubber has these rules in addition to the default PII rules of the server:
 
 | Object | What the event has |
 |---|---|
-| An Eloquent model | Its attributes, as the database has them, with the rules of `$hidden` and `$visible`. No accessor, no cast and no relation. |
+| An Eloquent model | Its attributes, as the database has them, with the rules of `$hidden` and `$visible`. No relation. A value with an accessor or a cast class becomes a marker. |
 | A Laravel collection or paginator | Its first 100 items |
 | A model, a collection or a paginator that hides data with its own code. The list is under this table. | The class name |
 | An object of a class with its own `__debugInfo()` | The class name |
@@ -295,12 +295,20 @@ The scrubber has these rules in addition to the default PII rules of the server:
 
 If your class, its parent in your app or a trait has its own version of one of these methods, the event has only the class name:
 
-- Model: `getHidden()`, `getVisible()`, `getAttributes()`, `getArrayableAttributes()`, `getArrayableItems()`, `attributesToArray()`, `toArray()` or `jsonSerialize()`.
+- Model: `getHidden()`, `getVisible()`, `getAttributes()`, `getArrayableAttributes()`, `getArrayableItems()`, `attributesToArray()`, `toArray()`, `jsonSerialize()`, `getCasts()`, `castAttribute()`, `mutateAttribute()`, `mutateAttributeForArray()`, `addCastAttributesToArray()` or `addMutatedAttributesToArray()`.
 - Collection or paginator: `all()`, `toArray()` or `jsonSerialize()`.
 
 The SDK does not run these methods, so it cannot know which data they remove. This rule also applies to the classes of other packages, for example a trait that changes `attributesToArray()`.
 
-CAUTION: Do not use an accessor or a cast to hide a value. The event has the value of the database. Put the name of the attribute in `$hidden`.
+The SDK also does not run an accessor or a cast. If the app can change or hide a value of a model, the event has a marker and not the value of the database:
+
+| Marker | The attribute has |
+|---|---|
+| `[Accessor]` | A method `getNameAttribute()`, or a method with the return type `Attribute`. The SDK cannot know if this method has only a `set` function. |
+| `[Cast]` | A cast class of the app or of a package. An enum gives its value. |
+| `[Encrypted]` | An `encrypted` cast, `AsEncryptedCollection` or `AsEncryptedArrayObject` |
+
+Any other cast, for example `array` or `datetime`, gives the value of the database. If the event needs the value of an accessor, put it in the data, for example `['total' => $order->total]`.
 
 The SDK does not call `jsonSerialize()`, because this method can run a query. If the event needs the data of a DTO, give the array to the SDK and not the object:
 

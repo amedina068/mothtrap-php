@@ -20,6 +20,7 @@ use Mothtrap\Options;
 use Mothtrap\Serializer;
 use Mothtrap\Tests\Fixtures\AppObject;
 use Mothtrap\Tests\Fixtures\HidesNotes;
+use Mothtrap\Tests\Fixtures\Mask;
 use Mothtrap\Tests\Fixtures\Order;
 use Mothtrap\Transport\MemoryTransport;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -142,6 +143,18 @@ final class NoAppCodeTest extends TestCase
                 public function jsonSerialize(): mixed
                 {
                     return ['id' => $this->id];
+                }
+            },
+            'getCasts()' => new class extends Order {
+                public function getCasts(): array
+                {
+                    return ['notes' => Mask::class];
+                }
+            },
+            'mutateAttributeForArray()' => new class extends Order {
+                protected function mutateAttributeForArray($key, $value): mixed
+                {
+                    return '***';
                 }
             },
             '__debugInfo()' => new class extends Order {

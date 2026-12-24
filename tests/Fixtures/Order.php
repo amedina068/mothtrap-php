@@ -29,11 +29,4 @@ class Order extends Model
 
         return 1;
     }
-
-    public function getTotalAttribute(mixed $total): mixed
-    {
-        AppObject::$calls[] = __FUNCTION__;
-
-        return $total;
-    }
 }

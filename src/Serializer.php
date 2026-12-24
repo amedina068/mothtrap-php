@@ -61,7 +61,8 @@ final class Serializer
      */
     private const MODEL_OUTPUT = [
         'getHidden', 'getVisible', 'getAttributes', 'getArrayableAttributes', 'getArrayableItems',
-        'attributesToArray', 'toArray', 'jsonSerialize',
+        'getCasts', 'castAttribute', 'mutateAttribute', 'mutateAttributeForArray', 'addCastAttributesToArray',
+        'addMutatedAttributesToArray', 'attributesToArray', 'toArray', 'jsonSerialize',
     ];
 
     private const LIST_OUTPUT = ['all', 'toArray', 'jsonSerialize'];
@@ -236,21 +237,12 @@ final class Serializer
     }
 
     /**
-     * True for a class of a library. An anonymous class of the app has the
-     * name of its parent, then a NUL byte.
-     */
-    private static function isFrom(string $class, string $namespace): bool
-    {
-        return str_starts_with($class, $namespace) && ! str_contains($class, "\0");
-    }
-
-    /**
      * The text of a value type, for example a UUID. Null for any other object.
      */
     private static function textOf(object $value): ?string
     {
         foreach (self::TEXT_TYPES as $type => $namespace) {
-            if ($value instanceof $type && self::isFrom($value::class, $namespace)) {
+            if ($value instanceof $type && ModelAttributes::isFrom($value::class, $namespace)) {
                 try {
                     return (string) $value;
                 } catch (Throwable) {
@@ -276,7 +268,8 @@ final class Serializer
     }
 
     /**
-     * - An Eloquent model gives its attributes, as the database has them.
+     * - An Eloquent model gives its attributes, as the database has them. See
+     *   ModelAttributes for the values that become a marker.
      * - A Laravel collection or paginator gives its items.
      * - An object that hides data with its own code gives its class name. See
      *   MODEL_OUTPUT, LIST_OUTPUT and __debugInfo().
@@ -293,12 +286,12 @@ final class Serializer
             return '[' . $class . ']';
         }
         if (self::isModel($value)) {
-            $attributes = self::modelAttributes(get_mangled_object_vars($value));
+            $attributes = ModelAttributes::read($value);
 
             return $attributes === null ? '[' . $class . ']' : ['__class' => $class] + $this->serializeArray($attributes, $depth);
         }
         if ($value instanceof JsonSerializable) {
-            $items = $value instanceof Traversable ? self::property(get_mangled_object_vars($value), 'items') : null;
+            $items = $value instanceof Traversable ? ModelAttributes::property(get_mangled_object_vars($value), 'items') : null;
 
             return match (true) {
                 is_array($items) => $this->serializeArray($items, $depth),
@@ -365,7 +358,7 @@ final class Serializer
         foreach ($output as $method) {
             // The methods of a trait have the class that uses the trait.
             $private = $private || ($class->hasMethod($method)
-                && ! self::isFrom($class->getMethod($method)->getDeclaringClass()->getName(), 'Illuminate\\'));
+                && ! ModelAttributes::isFrom($class->getMethod($method)->getDeclaringClass()->getName(), 'Illuminate\\'));
         }
         $hooked = [];
         if (PHP_VERSION_ID >= 80400) {
@@ -389,47 +382,5 @@ final class Serializer
             && method_exists($value, 'getConnectionName')
             && method_exists($value, 'getAttributes')
             && method_exists($value, 'getHidden');
-    }
-
-    /**
-     * The attributes of a model, with the rules of $visible and $hidden. Null
-     * when one of these properties is not an array, because the rule is then
-     * not known.
-     *
-     * @param  array<array-key, mixed>  $properties  The names are as in get_mangled_object_vars().
-     * @return array<array-key, mixed>|null
-     */
-    private static function modelAttributes(array $properties): ?array
-    {
-        $attributes = self::property($properties, 'attributes');
-        $visible = self::property($properties, 'visible');
-        $hidden = self::property($properties, 'hidden');
-        if (! is_array($attributes) || ! is_array($visible) || ! is_array($hidden)) {
-            return null;
-        }
-        if ($visible !== []) {
-            $attributes = array_intersect_key($attributes, self::names($visible));
-        }
-
-        return array_diff_key($attributes, self::names($hidden));
-    }
-
-    /**
-     * @param  array<mixed>  $names
-     * @return array<array-key, int|string>
-     */
-    private static function names(array $names): array
-    {
-        return array_flip(array_filter($names, static fn(mixed $name): bool => is_string($name) || is_int($name)));
-    }
-
-    /**
-     * The value of a protected property. A subclass can make it public.
-     *
-     * @param  array<array-key, mixed>  $properties
-     */
-    private static function property(array $properties, string $name): mixed
-    {
-        return $properties["\0*\0" . $name] ?? $properties[$name] ?? null;
     }
 }
