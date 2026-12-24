@@ -184,6 +184,8 @@ final class HandlersTest extends TestCase
      */
     public static function lateExits(): iterable
     {
+        // PHP 8.2 calls no exception handler here, and later versions call it one
+        // time. Without it, the event is a fatal error with the text of PHP.
         $late = 'from the shutdown function';
         $fatal = 'Class Late contains 5 abstract methods';
         yield 'exit' => ['exit', 'message', 3, ['before']];
@@ -192,8 +194,7 @@ final class HandlersTest extends TestCase
         yield 'exit in the parent and in the child of a fork' => ['exit', 'fork', 3, ['child', 'before']];
         yield 'exit with no handlers' => ['exit', 'no handlers', 3, ['before']];
         yield 'exception' => ['throw', 'message', 255, ['before', $late]];
-        // PHP uses an exception handler one time, so this is a fatal error.
-        yield 'exception after a crash' => ['throw', 'crash', 255, ['before', 'crash', 'Uncaught RuntimeException: ' . $late]];
+        yield 'exception after a crash' => ['throw', 'crash', 255, ['before', 'crash', $late]];
         yield 'exception after a fatal error' => ['throw', 'fatal', 255, ['before', $fatal, $late]];
         yield 'exception with no handlers' => ['throw', 'no handlers', 255, ['before']];
     }
@@ -210,7 +211,7 @@ final class HandlersTest extends TestCase
         $messages = self::messages();
         self::assertCount(count($expected), $messages, $output . implode("\n", $messages));
         foreach ($expected as $position => $message) {
-            self::assertStringStartsWith($message, $messages[$position]);
+            self::assertStringContainsString($message, $messages[$position]);
         }
         // One request for each process: the SDK does not send two times.
         self::assertCount($before === 'fork' ? 2 : 1, ReferenceServer::requests());
