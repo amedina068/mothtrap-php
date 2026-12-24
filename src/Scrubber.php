@@ -340,6 +340,11 @@ final class Scrubber
         if (isset($this->allowed[self::exactName($key)])) {
             return false;
         }
+        // "sID" and "pIN" are one word.
+        $short = (string) preg_replace_callback('/(?<![A-Za-z])[a-z][A-Z]+[a-z]*(?![A-Za-z])/', static fn(array $match): string => strtolower($match[0]), $key);
+        if ($short !== $key && $this->matchesWords($short, self::splitKey($short))) {
+            return true;
+        }
         if (preg_match('/[A-Z]{2}[a-z]/', $key) === 1 && $this->matchesWords($key, self::splitKey($key, false))) {
             return true;
         }
@@ -558,7 +563,9 @@ final class Scrubber
         if (str_starts_with($trimmed, '{') || str_starts_with($trimmed, '[')) {
             $decoded = json_decode($body, true);
             if (is_array($decoded)) {
-                return (string) json_encode($this->scrubDeep($decoded), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+                // The rules for the text also read the keys, the numbers, and a
+                // private key in several strings.
+                return $this->scrubJson((string) json_encode($this->scrubDeep($decoded), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE));
             }
 
             return $this->scrubJson($body);

@@ -417,6 +417,36 @@ final class AppDataTest extends TestCase
         self::assertSame(Scrubber::NOT_SCRUBBED, $text);
     }
 
+    /**
+     * @return iterable<string, array{string, string}>
+     */
+    public static function jsonTexts(): iterable
+    {
+        yield 'a card as a number' => ['{"pan": 4111111111111111}', '4111'];
+        yield 'a card in a list' => ['[4111111111111111]', '4111'];
+        yield 'an email as a key' => ['{"jane.doe@example.com": 2}', 'jane'];
+        yield 'a secret key as a key' => ['{"sk_live_' . 'abcdefghijklmnop1234": 1}', 'abcdef'];
+        yield 'a URL as a key' => ['{"https://u:hunter2pw@db": 1}', 'hunter2'];
+        $lines = ['-----BEGIN PRIVATE KEY-----', str_repeat('QUJDREVGR0hJSktM', 4), str_repeat('TU5PUFFSU1RVVldY', 4), '-----END PRIVATE KEY-----'];
+        yield 'a private key in a list' => [(string) json_encode($lines), 'QUJD'];
+        yield 'a private key in a nested list' => [(string) json_encode(['key_lines' => $lines], JSON_PRETTY_PRINT), 'TU5P'];
+    }
+
+    #[DataProvider('jsonTexts')]
+    public function test_a_json_text_gets_the_rules_for_the_keys_and_for_the_text(string $json, string $secret): void
+    {
+        $client = $this->client();
+        $client->captureMessage($json, fields: ['extra' => ['a' => $json, 'b' => ['c' => $json]]]);
+        $event = $this->lastEvent($client);
+        self::assertStringContainsString('Filtered', $event['extra']['a'] ?? '');
+        self::assertStringNotContainsString($secret, (string) json_encode($event));
+
+        $body = (new Scrubber())->scrubBody($json);
+        self::assertStringContainsString('Filtered', $body);
+        self::assertStringNotContainsString($secret, $body);
+        self::assertSame('{"country":{"code":"MX"},"n":[1,2.5,null]}', (new Scrubber())->scrubBody('{"country": {"code": "MX"}, "n": [1, 2.5, null]}'));
+    }
+
     public function test_a_uuid_has_no_card_number(): void
     {
         $scrubber = new Scrubber();
@@ -481,6 +511,20 @@ final class AppDataTest extends TestCase
             public string $body = 'private';
 
             public string $HTTPResponse = 'private';
+
+            public string $doc = 'private';
+
+            public string $lastContent = 'private';
+
+            public string $resp = 'private';
+
+            public string $req = 'private';
+
+            public string $chat_history = 'private';
+
+            public string $args = 'private';
+
+            public string $kwargs = 'private';
 
             public string $request_id = 'r1';
 

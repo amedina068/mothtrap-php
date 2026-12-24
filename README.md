@@ -327,7 +327,7 @@ The SDK sends little personal data by default:
 - `user` has `id` and the fields that your app adds, for example `plan`. The SDK moves a field that Mothtrap does not know to `user.data`, with the rules of the table below.
 - The context `exception` has the code of an exception, when it is not 0, and the SQLSTATE of a database error.
 - `request.headers` has only the allow list. `Authorization`, `Cookie`, `Set-Cookie` and `Proxy-Authorization` are never sent unless you add them by name.
-- No public property of an exception. A property can hold a name, a phone number or a bank account, and the scrubber does not know these values. If your exceptions have no such data, set `send_exception_properties` to `true`. Then the text, the numbers and the booleans of the public properties are in the context `exception`, for example `$orderId`. A name with the word `config`, `request`, `response`, `headers` or `body` never goes out, for example `responseBody`.
+- No public property of an exception. A property can hold a name, a phone number or a bank account, and the scrubber does not know these values. If your exceptions have no such data, set `send_exception_properties` to `true`. Then the text, the numbers and the booleans of the public properties are in the context `exception`, for example `$orderId`. A name with the word `config`, `request`, `req`, `response`, `resp`, `headers`, `body`, `content`, `doc`, `history`, `args` or `kwargs` never goes out, for example `responseBody`.
 - No request body, no cookies, no environment variables and no frame arguments.
 - The scrubber puts `[Filtered]` in place of the value of each sensitive key (`password`, `token`, `secret`, `session`, `cookie` and more) and of each card number.
 

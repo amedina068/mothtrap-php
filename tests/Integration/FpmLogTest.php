@@ -57,6 +57,23 @@ final class FpmLogTest extends TestCase
     }
 
     /**
+     * Asks for a page that loses its event. The worker keeps the line after the
+     * end of the response, so this waits at most 2 seconds for the line.
+     */
+    private function getAndWait(string $query): string
+    {
+        $log = $this->get($query);
+        for ($end = microtime(true) + 2; microtime(true) < $end; usleep(10_000)) {
+            foreach (glob($this->folder . '/mothtrap-*/*.json') ?: [] as $file) {
+                if (str_contains((string) @file_get_contents($file), ' UTC)')) {
+                    return $log;
+                }
+            }
+        }
+        self::fail('The worker kept no line. Free bytes in the temporary folder: ' . disk_free_space($this->folder));
+    }
+
+    /**
      * @return iterable<string, array{string, string}>
      */
     public static function losses(): iterable
@@ -70,7 +87,7 @@ final class FpmLogTest extends TestCase
     #[DataProvider('losses')]
     public function test_a_later_request_writes_the_line_one_time(string $answer, string $line): void
     {
-        self::assertStringNotContainsString('[mothtrap]', $this->get('answer=' . $answer), 'The response is closed, so the line cannot be here.');
+        self::assertStringNotContainsString('[mothtrap]', $this->getAndWait('answer=' . $answer), 'The response is closed, so the line cannot be here.');
         $log = $this->get('');
         self::assertStringContainsString('[mothtrap] ' . $line, $log);
         self::assertSame(1, substr_count($log, '[mothtrap]'));
@@ -95,7 +112,7 @@ final class FpmLogTest extends TestCase
 
     public function test_the_late_lines_do_not_need_the_store_of_the_app(): void
     {
-        $this->get('store=custom&answer=down');
+        $this->getAndWait('store=custom&answer=down');
         self::assertStringContainsString('[mothtrap] Outage pause of 60 seconds', $this->get('store=custom'));
 
         self::assertStringNotContainsString('late', (string) file_get_contents($this->folder . '/calls'));

@@ -76,7 +76,7 @@ final class Serializer
      * "response_status" are not private. The extension xdebug adds
      * xdebug_message, a trace in HTML.
      */
-    private const HIDDEN_PROPERTIES = '~(?:^|_)(?:configs?|requests?|responses?|headers?|body|bodies)(?:_|$)(?!(?:id|status|status_code|code|method|time|duration|count)$)|^xdebug_message$~';
+    private const HIDDEN_PROPERTIES = '~(?:^|_)(?:configs?|requests?|responses?|resps?|reqs?|headers?|body|bodies|docs?|contents?|history|histories|args|kwargs)(?:_|$)(?!(?:id|status|status_code|code|method|time|duration|count)$)|^xdebug_message$~';
 
     /**
      * The result of the reflection of each class, because a collection can

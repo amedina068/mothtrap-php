@@ -18,19 +18,20 @@ final class UserFields
     /** The last word of a key, for example of "current_team". */
     private const NAMED_PARENTS = '~(?:^|_)(?:teams?|plans?|company|companies|organi[sz]ations?|tenants?|roles?|groups?|projects?|stores?|shops?)$~';
 
-    private const PERSON_NAME = '~(?:^|_)(?:(?:first|last|middle|full|given|family|display|maiden|legal|preferred|real|screen|nick|user|sur|fore)_?names?|nombres?|apellidos?)\d*(?:_|$)' . self::NOT_A_FACT . '~';
+    private const PERSON_NAME = '~(?:^|_)(?:(?:first|last|middle|full|given|family|display|maiden|legal|preferred|real|screen|nick|user|sur|fore|f|l)_?names?|names?_?(?:first|last|middle|full|given|family)'
+        . '|(?:(?:primer|segundo)_?)?nombres?(?:_?completos?)?|apellidos?(?:_?(?:paterno|materno))?)\d*(?:_|$)' . self::NOT_A_FACT . '~';
 
-    private const EMAIL = '~(?:^|_)(?:e_?)?(?:mails?|mail_?address(?:es)?|correos?)\d*(?:_|$)' . self::NOT_A_FACT . '~';
+    private const EMAIL = '~(?:^|_)(?:(?:work|user|home|personal|contact|billing)_?)?(?:e_?)?(?:mails?|mail_?address(?:es)?|correos?)\d*(?:_|$)' . self::NOT_A_FACT . '~';
 
     /** "zip" does not match, because the name is split into its words first. */
-    private const IP = '~(?:^|_)(?:ips?\d*|ip_?v[46]|ip_?addr(?:ess(?:es)?)?|remote_?addr(?:ess)?)(?:_|$)~';
+    private const IP = '~(?:^|_)(?:(?:(?:login|sign_?in|client|user|remote)_?)?ips?\d*|ip_?v[46]|ip_?addr(?:ess(?:es)?)?|remote_?addr(?:ess)?)(?:_|$)~';
 
     /**
      * A phone number, an address and a birth date. No option is for them, so
      * scrub_allow keeps them.
      */
-    private const PRIVATE = '~(?:^|_)(?:(?:tele|cell)?phones?|mobiles?|whatsapps?|address(?:es)?|streets?|birth_?days?|birth_?dates?|date_of_birth|dob'
-        . '|telefonos?|celular(?:es)?|movil(?:es)?|direccion(?:es)?|domicilios?|calles?|fecha_(?:de_)?nacimiento|cumpleanos)\d*(?:_|$)' . self::NOT_A_FACT . '~';
+    private const PRIVATE = '~(?:^|_)(?:(?:(?:tele|cell|mobile|home|work|contact)_?)?phones?(?:_?numbers?)?|mobiles?(?:_?numbers?)?|whatsapps?|(?:(?:home|work|street|billing|shipping|postal|mailing)_?)?address(?:es)?|streets?|birth_?days?|birth_?dates?|date_?of_?birth|dob'
+        . '|(?:numero_?(?:de_?)?)?(?:telefonos?|celular(?:es)?|movil(?:es)?)|direccion(?:es)?|domicilios?|calles?|fecha_?(?:de_?)?nacimiento|cumpleanos)\d*(?:_|$)' . self::NOT_A_FACT . '~';
 
     /** "phone_verified", "email_count" and "address_id" do not have the phone number, the email or the address. */
     private const NOT_A_FACT = '(?!(?:.*_)?(?:id|ids|count|type|status|verified|confirmed|verified_at|confirmed_at|enabled|notifications|frequency|app|os|version)$)';
