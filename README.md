@@ -1,6 +1,6 @@
 # mothtrap-php
 
-Mothtrap (formerly rustybar) is a self-hosted error tracker. This package is the PHP SDK of [Mothtrap](https://github.com/amedina068/mothtrap). It sends errors and log messages with the Mothtrap ingest protocol v1.
+Mothtrap (formerly rustybar) is a self-hosted error tracker. This package is the PHP SDK of [Mothtrap](https://mothtrap.amedina.me). It is on [Packagist](https://packagist.org/packages/mothtrap/mothtrap-php). It sends errors and log messages with the Mothtrap ingest protocol v1.
 
 This package has no framework code. For a Laravel app, install [`mothtrap/mothtrap-laravel`](https://github.com/amedina068/mothtrap-laravel) instead. It uses this package.
 
@@ -8,6 +8,7 @@ This package has no framework code. For a Laravel app, install [`mothtrap/mothtr
 
 | SDK | Protocol | Oldest mothtrap | PHP |
 |---|---|---|---|
+| 0.6.x | 1.3 | v0.4.0 for events, v0.6.0 for deploys | 8.2, 8.3, 8.4, 8.5 |
 | 0.5.x | 1.3 | v0.4.0 for events, v0.6.0 for deploys | 8.2, 8.3, 8.4, 8.5 |
 | 0.4.x | 1.3 | v0.4.0 for events, v0.6.0 for deploys | 8.2, 8.3, 8.4, 8.5 |
 | 0.3.x | 1.2 | v0.4.0 for events, v0.6.0 for deploys | 8.2, 8.3, 8.4, 8.5 |
@@ -177,7 +178,7 @@ Version 0.2.0 renames the package. Protocol 1.1 changes only the names. The serv
 
 Until version 1.0.0, the SDK reads an old `RUSTYBAR_*` name when the `MOTHTRAP_*` name is not set. It then logs one warning for each old name. A server key that starts with `rbs_` stays valid. A new or rotated key starts with `mts_`.
 
-The SDK sends the header `Mothtrap-Protocol: 1.1`. It reads the rate limits from `Mothtrap-Rate-Limits`, else from `Rustybar-Rate-Limits`. Thus it works with rustybar v0.4.0 and with Mothtrap v0.5.0 and later.
+The SDK sends the header `Mothtrap-Protocol: 1.3`. It reads the rate limits from `Mothtrap-Rate-Limits`, else from `Rustybar-Rate-Limits`. Thus it works with rustybar v0.4.0 and with Mothtrap v0.5.0 and later.
 
 ## Options
 
