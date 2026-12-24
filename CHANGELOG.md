@@ -4,6 +4,8 @@ All notable changes to `mothtrap/mothtrap-php` (formerly `rustybar/rustybar-php`
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-24
+
 ### Changed
 
 - Mothtrap makes new issues one time after the upgrade. The old issues get no more events, so resolve them. This applies to these errors:
