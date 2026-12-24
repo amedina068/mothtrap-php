@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Mothtrap;
 
 use Closure;
+use ErrorException;
 use Mothtrap\Event\EventArray;
 use Mothtrap\Event\EventFactory;
 use Mothtrap\Event\RequestCollector;
@@ -67,6 +68,9 @@ final class Client
 
     /** @var WeakMap<Throwable, true> */
     private WeakMap $captured;
+
+    /** @var array{string, string, int}|null The last captured ErrorException for a PHP error that can end the script. */
+    private ?array $fatalError = null;
 
     /** @var list<array{type: string, id: string, data: array<mixed>}> */
     private array $buffer = [];
@@ -424,6 +428,9 @@ final class Client
                 return null;
             }
             $this->captured[$throwable] = true;
+            if ($throwable instanceof ErrorException && ($throwable->getSeverity() & ErrorHandler::FATAL_TYPES) !== 0) {
+                $this->fatalError = [$throwable->getMessage(), $throwable->getFile(), $throwable->getLine()];
+            }
             $level ??= Level::Error;
             if (! $this->accepts($fields + ['level' => $level->value], $throwable, static fn(): array => [$throwable->getMessage()])) {
                 return null;
@@ -445,6 +452,19 @@ final class Client
     public function wasCaptured(Throwable $throwable): bool
     {
         return isset($this->captured[$throwable]);
+    }
+
+    /**
+     * Returns true when the error handler of the app captured this PHP error as
+     * an ErrorException. The handler can put more text around the message.
+     *
+     * @internal
+     */
+    public function wasFatalErrorCaptured(string $message, string $file, int $line): bool
+    {
+        [$captured, $capturedFile, $capturedLine] = $this->fatalError ?? ['', '', 0];
+
+        return $capturedFile === $file && $capturedLine === $line && str_contains($captured, $message);
     }
 
     /**

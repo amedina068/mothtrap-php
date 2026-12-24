@@ -40,6 +40,17 @@ final class HandlersTest extends TestCase
     }
 
     /**
+     * @return list<string>
+     */
+    private static function messages(): array
+    {
+        return array_map(
+            static fn(array $item): string => $item['data']['message']['formatted'] ?? $item['data']['exceptions'][0]['message'],
+            ReferenceServer::events(),
+        );
+    }
+
+    /**
      * The functions of the SDK that read or change the host. Some hosts turn
      * them off.
      *
@@ -72,8 +83,7 @@ final class HandlersTest extends TestCase
         self::assertStringContainsString("the app runs\n", $output);
         self::assertStringNotContainsString('Fatal error', $output);
         self::assertSame(0, $code, $output);
-        $messages = array_map(static fn(array $item): string => $item['data']['message']['formatted'] ?? $item['data']['exceptions'][0]['message'], ReferenceServer::events());
-        self::assertSame($arrives ? ['caught', 'a message'] : [], $messages, $output);
+        self::assertSame($arrives ? ['caught', 'a message'] : [], self::messages(), $output);
     }
 
     public function test_the_error_handler_of_the_app_gets_only_its_own_errors(): void
@@ -159,6 +169,74 @@ final class HandlersTest extends TestCase
         self::assertSame('E_ERROR', $event['exceptions'][0]['type']);
         self::assertSame(['type' => 'php.shutdown', 'handled' => false, 'synthetic' => true], $event['exceptions'][0]['mechanism']);
         self::assertStringContainsString('Allowed memory size', $event['exceptions'][0]['message']);
+    }
+
+    public function test_a_memory_that_is_full_of_small_strings_makes_an_event(): void
+    {
+        [, $output] = $this->runScript('fatal-memory-strings.php', '32M');
+
+        self::assertCount(1, self::messages(), $output);
+        self::assertStringContainsString('Allowed memory size', self::messages()[0]);
+    }
+
+    /**
+     * @return iterable<string, array{string, string, int, list<string>}>
+     */
+    public static function lateExits(): iterable
+    {
+        // PHP 8.2 calls no exception handler here, and later versions call it one
+        // time. Without it, the event is a fatal error with the text of PHP.
+        $late = 'from the shutdown function';
+        $fatal = 'Class Late contains 5 abstract methods';
+        yield 'exit' => ['exit', 'message', 3, ['before']];
+        yield 'exit after a crash' => ['exit', 'crash', 3, ['before', 'crash']];
+        yield 'exit after a fatal error' => ['exit', 'fatal', 3, ['before', $fatal]];
+        yield 'exit in the parent and in the child of a fork' => ['exit', 'fork', 3, ['child', 'before']];
+        yield 'exit with no handlers' => ['exit', 'no handlers', 3, ['before']];
+        yield 'exception' => ['throw', 'message', 255, ['before', $late]];
+        yield 'exception after a crash' => ['throw', 'crash', 255, ['before', 'crash', $late]];
+        yield 'exception after a fatal error' => ['throw', 'fatal', 255, ['before', $fatal, $late]];
+        yield 'exception with no handlers' => ['throw', 'no handlers', 255, ['before']];
+    }
+
+    /**
+     * @param  list<string>  $expected
+     */
+    #[DataProvider('lateExits')]
+    public function test_the_events_arrive_when_a_shutdown_function_ends_the_script(string $end, string $before, int $exitCode, array $expected): void
+    {
+        [$code, $output] = $this->runScript('late-exit.php', arguments: [$end, $before]);
+
+        self::assertSame($exitCode, $code, $output);
+        $messages = self::messages();
+        self::assertCount(count($expected), $messages, $output . implode("\n", $messages));
+        foreach ($expected as $position => $message) {
+            self::assertStringContainsString($message, $messages[$position]);
+        }
+        // One request for each process: the SDK does not send two times.
+        self::assertCount($before === 'fork' ? 2 : 1, ReferenceServer::requests());
+    }
+
+    public function test_an_e_user_error_that_ends_the_script_makes_one_event(): void
+    {
+        foreach (['', 'capture'] as $case) {
+            ReferenceServer::reset();
+            [$code, $output] = $this->runScript('user-error.php', arguments: [$case]);
+            self::assertSame(255, $code);
+            self::assertStringNotContainsString('the app runs', $output);
+            self::assertSame(['stop now'], self::messages(), $case);
+        }
+
+        $event = ReferenceServer::events()[0]['data'];
+        self::assertSame('php.error_handler', $event['exceptions'][0]['mechanism']['type']);
+
+        ReferenceServer::reset();
+        self::assertSame(255, $this->runScript('user-error.php', arguments: ['app capture'])[0]);
+        self::assertSame(['PHP: stop now'], array_values(array_filter(self::messages(), static fn(string $message): bool => ! str_contains($message, 'deprecated'))));
+
+        ReferenceServer::reset();
+        self::assertSame(0, $this->runScript('user-error.php', arguments: ['app handler'])[0]);
+        self::assertSame([], self::messages());
     }
 
     public function test_the_buffer_is_sent_at_shutdown(): void
