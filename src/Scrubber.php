@@ -925,7 +925,8 @@ final class Scrubber
                     static function (array $match): string {
                         $digits = str_replace([' ', '-'], '', $match[0]);
 
-                        return self::luhn($digits) ? self::FILTERED : $match[0];
+                        // No card starts with 0 or 1. A time in milliseconds starts with 1.
+                        return $digits[0] > '1' && self::luhn($digits) ? self::FILTERED : $match[0];
                     },
                     $part,
                 ) ?? self::NOT_SCRUBBED;

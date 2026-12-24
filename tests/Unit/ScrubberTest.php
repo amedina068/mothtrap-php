@@ -294,6 +294,17 @@ final class ScrubberTest extends TestCase
         ], $out);
     }
 
+    public function test_it_keeps_a_time_in_milliseconds_microseconds_or_nanoseconds(): void
+    {
+        $scrubber = new Scrubber();
+        for ($i = 0; $i < 200; $i++) {
+            foreach (['', '000', '000000'] as $unit) {
+                $text = 'at ' . (1766551234000 + $i * 977) . $unit;
+                self::assertSame($text, $scrubber->scrubText($text));
+            }
+        }
+    }
+
     public function test_it_filters_card_numbers_that_pass_luhn(): void
     {
         $scrubber = new Scrubber();

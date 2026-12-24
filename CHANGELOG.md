@@ -4,6 +4,8 @@ All notable changes to `mothtrap/mothtrap-php` (formerly `rustybar/rustybar-php`
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-24
+
 ### Changed
 
 - The context `exception` has the code of an exception, when it is not 0, and the SQLSTATE of a database error. If the app sets a context with this name, the values of the app win.
@@ -18,6 +20,7 @@ All notable changes to `mothtrap/mothtrap-php` (formerly `rustybar/rustybar-php`
 - The scrubber removes the password of a URL with escaped slashes, for example `https:\/\/user:password@host` in JSON text.
 - In a request body that is JSON, the scrubber also filters a card that is a number, a secret or an email that is a key, and a private key in several strings.
 - The scrubber keeps a UUID. Before, about 1 of 500 UUIDs had digits that pass the check of a card number, and these digits became `[Filtered]`.
+- The scrubber keeps a time in milliseconds, for example `1766551234567`. Before, about 1 of 10 became `[Filtered]`, because its digits pass the check of a card number.
 - The scrubber keeps the rules of a form in a source line, for example `'password' => 'required'`.
 - If a log message has one of these names with a value, its text changes, and Mothtrap can make a new issue one time.
 
