@@ -112,6 +112,8 @@ Mothtrap::init(['error_types' => E_WARNING | E_USER_ERROR]);
 
 CAUTION: Do not set `error_types` to more types than your handler has. The SDK calls your handler for each type in `error_types`. If the handler throws, the request stops.
 
+Call `set_exception_handler()` before `init()`. A later call replaces the handler of the SDK, and uncaught exceptions then make no event.
+
 ### Workers and daemons
 
 The SDK has no timer. Call `flush()` when a daemon is idle, or its last events wait in the buffer until the process ends:
@@ -129,6 +131,30 @@ while (true) {
     $handler->handle($message);
 }
 ```
+
+In a FrankenPHP worker with no Octane, call `flush()` and `reset()` after each request. Without them, the events wait in the buffer, and the next request has the user of this request:
+
+```php
+use Mothtrap\Mothtrap;
+
+$client = Mothtrap::init();
+
+$handler = static function () use ($app): void {
+    try {
+        $app();
+    } catch (\Throwable $exception) {
+        Mothtrap::captureException($exception);
+        http_response_code(500);
+    }
+};
+
+while (frankenphp_handle_request($handler)) {
+    $client->flush();
+    $client->reset();
+}
+```
+
+CAUTION: Do not use the SDK for requests that run at the same time in one process, for example with Swoole or Fibers. These requests share the user and the tags, so an event can have the data of another user.
 
 [Sending](https://github.com/amedina068/mothtrap-php/blob/main/docs/sending.md) describes PHP sessions, forks and queue integrations.
 
