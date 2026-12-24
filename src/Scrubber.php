@@ -38,6 +38,13 @@ final class Scrubber
     private const MAX_JSON_DEPTH = 512;
 
     /**
+     * JSON text can write a backslash as \u005c. PHP writes it as \\, and in
+     * JSON strings in JSON strings this text becomes two times longer at each
+     * level. A string that becomes this many times longer is [Filtered].
+     */
+    private const MAX_JSON_GROWTH = 4;
+
+    /**
      * Goes before a key that filterJson() keeps because of its parent. So the
      * text rules, which do not know the parent, do not read the key. JSON text
      * does not escape this character, so it also works in JSON in JSON.
@@ -63,22 +70,23 @@ final class Scrubber
     /**
      * Usual words that contain a word of the rules: "author", but not
      * "authorize" or "author_ization", and a number of tokens or of session
-     * minutes. Also "authentic", "possession" and "assessId". The other parts of
-     * the key still obey the rules, for example "author_token", "authorssn",
+     * minutes. Also "authentic" and "possession". The other parts of the key
+     * still obey the rules, for example "author_token", "authorssn",
      * "authorspin" and "posSession".
      */
     private const NORMAL_WORDS = '~author(?![_\s-]?i[sz])(?:(?:s|ed|ing|ity|ship)(?:(?![a-z])|(?=(?:sig|otp|pin|sid|cvcs?|cc_?number|(?:db)?pass)\d*(?![a-z]))))?'
         . '|(?:token|session)s?_?(?:count|limit|lifetime|minutes|seconds)(?=\]|$)'
-        . '|authentic(?!a)|possession|assess(?=id)~D';
+        . '|authentic(?!a)|possession~D';
 
     /**
-     * The secretary of an office, in English and Spanish, contains "secret".
-     * The second rule reads the split key, and there the word needs a border
-     * after it. So "secretaryName" stays, and "secretaryname" does not.
+     * More usual words: the secretary of an office, in English and Spanish, and
+     * "assessId". The first rule reads the key with no split. The second rule
+     * reads the split key, and there the word needs a border. So "secretaryName"
+     * stays, and "secretaryname" and "atlassessid" do not.
      */
-    private const SECRETARY = '~secretar(?:y|ies|iats?|ias?|ios?)~';
+    private const GLUED_WORDS = '~secretar(?:y|ies|iats?|ias?|ios?)|assess(?=id)~';
 
-    private const SECRETARY_PART = '~secretar(?:y|ies|iats?|ias?|ios?)(?![a-z])~';
+    private const BORDER_WORDS = '~secretar(?:y|ies|iats?|ias?|ios?)(?![a-z])|(?<![a-z])assess(?=id)~';
 
     /**
      * Short words. They match only a whole part of the key. The parts are
@@ -88,13 +96,14 @@ final class Scrubber
     public const PART_WORDS = ['sig', 'otp', 'pin', 'sid', 'cvc', 'cvcs', 'ccnumber'];
 
     /**
-     * Short words that match the start or the end of a part, split as for
-     * PART_WORDS. So "ssnLast4", "userssn" and "mysqldsn" match. "className"
-     * and "goodsname" have the word in the middle and do not match.
+     * These words match at the start of a part, split as for PART_WORDS, and
+     * after other letters when no vowel follows. So "ssnLast4", "userssn" and
+     * "mysqldsnurl" match. "className" and "goodsnumber" do not match, because
+     * a word with "n" starts after the "s".
      */
     public const EDGE_WORDS = ['ssn', 'dsn'];
 
-    private const EDGE_PATTERN = '~^(?:ssn|dsn)|(?:ssn|dsn)s?$~';
+    private const EDGE_PATTERN = '~(?:^|[_.\[\]])[sd]sn|[sd]sn(?:url|enc|[^aeiou]|$)~';
 
     /**
      * Short words that match only the last part of the key, split as for
@@ -217,20 +226,41 @@ final class Scrubber
     private const BASIC_PATTERN = '~\b(basic\s++)([A-Za-z0-9+/]{2,}+={0,2})~i';
 
     /**
-     * <name>value</name>. The value of a name with a word of STRONG_WORDS
-     * becomes [Filtered]. The groups are: the text before the value, the name,
-     * the value and the text after the value.
+     * 'name' => 'value' as in PHP code, and <name>value</name>. The value of a
+     * name with a word of STRONG_WORDS becomes [Filtered]. The groups are: the
+     * text before the name, the name, the text before the value, the value and
+     * the text after the value. The array has the text that each pattern needs.
      */
-    private const TAG_PATTERN = '~(<([A-Za-z_][A-Za-z0-9_.:\-]*+)(?:\s[^<>]*+)?>)([^<]++)(</\2\s*+>)~';
+    private const STRONG_PATTERNS = [
+        '=>' => '~((["\']))([A-Za-z_][A-Za-z0-9_.\-]*+)(\2\s*+=>\s*+(["\']))((?:(?!\5)[^\\\\]|\\\\.)++)(\5)~s',
+        '</' => '~(<())([A-Za-z_][A-Za-z0-9_.:\-]*+)((?:\s[^<>]*+)?>())([^<]++)(</\3\s*+>)~',
+    ];
 
     /**
-     * The start of a key with a value: key=value with no space, key = 'value',
-     * "key": value and 'key' => 'value'. In JSON text in a text, each quote has
-     * backslashes before it. The groups are: the quote of the key, the key, the
-     * text before the value and the quote of the value.
+     * key=value with no space, key = 'value' with a quoted value, and
+     * "key": value with a quoted key. The value of a sensitive key becomes
+     * [Filtered].
+     */
+    private const KEY_VALUE_PATTERN = '~(?<![A-Za-z0-9_.\-\[\]])(["\']?)([A-Za-z_][A-Za-z0-9_.\-\[\]]*+)\1'
+        . '(?:(\s*+[=:]\s*+)("(?:[^"\\\\]++|\\\\.)*+"|\'(?:[^\'\\\\]++|\\\\.)*+\')|(=)([^\s&,;\'"()<>{}\[\]]++))~';
+
+    /**
+     * The start of a key with a value, in a value of another key. It has the
+     * forms of KEY_VALUE_PATTERN and 'key' => 'value'. In JSON text in a text,
+     * each quote has backslashes before it. The groups are: the quote of the
+     * key, the key, the text before the value and the quote of the value.
      */
     private const PAIR_PATTERN = '~(?|(?<!\\\\)(\\\\++["\'])|(["\'])|(?<![A-Za-z0-9_.\-\[\]])())([A-Za-z_][A-Za-z0-9_.\-\[\]]*+)\1'
         . '(?:(\s*+(?:=>|[=:])\s*+)(\\\\*+["\'])|(=)(?=[^\s&,;\'"()<>{}\[\]]))~';
+
+    /**
+     * scrubKeyValues() puts one of these characters for each backslash of a
+     * value such as \"x\". A secret can come after it, and scrubEscapedValues()
+     * filters it when all the other rules are complete.
+     */
+    private const BACKSLASH = "\x1C";
+
+    private const MAX_VALUE_DEPTH = 4;
 
     /** These characters end a value with no quotes. */
     private const VALUE_END = " \t\n\v\f\r&,;'\"()<>{}[]";
@@ -376,8 +406,8 @@ final class Scrubber
 
     private function matchesWords(string $key, string $split): bool
     {
-        $normal = preg_replace([self::NORMAL_WORDS, self::SECRETARY], '_', self::normalizeKey($key));
-        $split = preg_replace([self::NORMAL_WORDS, self::SECRETARY_PART], '_', $split);
+        $normal = preg_replace([self::NORMAL_WORDS, self::GLUED_WORDS], '_', self::normalizeKey($key));
+        $split = preg_replace([self::NORMAL_WORDS, self::BORDER_WORDS], '_', $split);
         $parts = preg_split('/[_.\[\]]+/', (string) $split, -1, PREG_SPLIT_NO_EMPTY);
         $names = preg_split('/[.\[\]]+/', (string) $split, -1, PREG_SPLIT_NO_EMPTY);
         if ($normal === null || $split === null || $parts === false || $names === false) {
@@ -389,13 +419,13 @@ final class Scrubber
                 return true;
             }
         }
-        if (preg_match(self::PART_PAIRS, '_' . implode('_', $parts) . '_') !== 0) {
+        if (preg_match(self::EDGE_PATTERN, $normal) !== 0 || preg_match(self::EDGE_PATTERN, $split) !== 0
+            || preg_match(self::PART_PAIRS, '_' . implode('_', $parts) . '_') !== 0) {
             return true;
         }
         $parts = array_filter(array_map(static fn(string $part): string => rtrim($part, '0123456789'), $parts), static fn(string $part): bool => $part !== '');
         $last = (string) array_pop($parts);
         if (array_intersect([...$parts, $last], self::PART_WORDS) !== []
-            || preg_grep(self::EDGE_PATTERN, [...$parts, $last]) !== []
             || (in_array($last, self::LAST_PART_WORDS, true) && ! ($last === 'pass' && end($parts) === 'boarding'))) {
             return true;
         }
@@ -424,7 +454,7 @@ final class Scrubber
             $query = substr($url, $position + 1);
             $url = substr($url, 0, $position);
         }
-        $url = $this->scrubPath($this->scrubValues($url));
+        $url = $this->scrubLast($this->scrubPath($this->scrubValues($url)));
 
         return $url . ($query === null ? '' : '?' . $this->scrubQueryString($query)) . $fragment;
     }
@@ -490,7 +520,15 @@ final class Scrubber
             return $text;
         }
 
-        return $this->scrubCardNumbers($this->scrubValues($text));
+        return $this->scrubLast($this->scrubCardNumbers($this->scrubValues($text)));
+    }
+
+    /**
+     * The rules that need the result of all the other rules.
+     */
+    private function scrubLast(string $text): string
+    {
+        return $this->scrubInnerValues(self::scrubEscapedValues($text));
     }
 
     /**
@@ -506,10 +544,23 @@ final class Scrubber
     {
         $start = Serializer::start($text, $length + 2 * self::CUT_MARGIN);
         $isWhole = strlen($start) === strlen($text);
-        $start = self::isJsonLike($start) ? $this->scrubJson($start) : $this->scrubText($start);
-        if ($isWhole) {
-            return $start;
+        $isJson = self::isJsonLike($start);
+        $start = $isJson ? $this->filterJson($start, '', self::KEPT) : $start;
+        $start = $this->scrubCardNumbers($this->scrubValues($start));
+        if (! $isWhole) {
+            $start = $this->scrubEnd($start);
         }
+
+        $start = $this->scrubLast($start);
+
+        return $isJson ? str_replace('"' . self::KEPT, '"', $start) : $start;
+    }
+
+    /**
+     * Removes the last characters of a text that is cut, and a secret with no end.
+     */
+    private function scrubEnd(string $start): string
+    {
         $start = preg_replace_callback(
             self::OPEN_VALUE,
             fn(array $match): string => $this->isSensitive($match[2]) ? $match[1] . self::FILTERED : $match[0],
@@ -727,6 +778,9 @@ final class Scrubber
             return $string;
         }
         $json = (string) json_encode($filtered, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+        if (strlen($json) > self::MAX_JSON_GROWTH * strlen($string)) {
+            $json = '"' . self::FILTERED . '"';
+        }
 
         return $closed ? $json : substr($json, 0, -1);
     }
@@ -777,12 +831,16 @@ final class Scrubber
 
     private function scrubStrongNames(string $text): string
     {
-        if (str_contains($text, '</')) {
-            $text = preg_replace_callback(
-                self::TAG_PATTERN,
-                fn(array $match): string => $this->isStrong($match[2]) ? $match[1] . self::FILTERED . $match[4] : $match[0],
-                $text,
-            ) ?? self::NOT_SCRUBBED;
+        foreach (self::STRONG_PATTERNS as $needle => $pattern) {
+            if (str_contains($text, $needle)) {
+                $text = preg_replace_callback(
+                    $pattern,
+                    fn(array $match): string => $this->isStrong($match[3]) && ($needle !== '=>' || preg_match(self::FIELD_RULES, $match[6]) !== 1)
+                        ? $match[1] . $match[3] . $match[4] . self::FILTERED . $match[7]
+                        : $match[0],
+                    $text,
+                ) ?? self::NOT_SCRUBBED;
+            }
         }
         if (! str_contains($text, ':')) {
             return $text;
@@ -818,53 +876,146 @@ final class Scrubber
         return false;
     }
 
-    /**
-     * Filters the value of each sensitive key. The value of another key can
-     * also have keys, for example url='https://host/?password=x'. So the search
-     * continues at the start of that value, and it reads the text one time.
-     */
     private function scrubKeyValues(string $text): string
     {
+        return preg_replace_callback(
+            self::KEY_VALUE_PATTERN,
+            function (array $match): string {
+                $quote = $match[1];
+                // "key: value" with no quotes is often prose, for example "code: 'E1'".
+                $prose = $quote === '' && trim($match[3] ?? '') === ':';
+                if ($prose || ! $this->isSensitive($match[2])) {
+                    return $match[0];
+                }
+                if (($match[5] ?? '') === '=') {
+                    $value = $match[6] ?? '';
+                    $slashes = rtrim($value, '\\') === '' ? strlen($value) : 0;
+
+                    return $quote . $match[2] . $quote . '=' . self::FILTERED . str_repeat(self::BACKSLASH, $slashes);
+                }
+                $separator = $match[3] ?? '';
+                $valueQuote = substr($match[4] ?? '', 0, 1);
+
+                return $quote . $match[2] . $quote . $separator . $valueQuote . self::FILTERED . $valueQuote;
+            },
+            $text,
+        ) ?? self::NOT_SCRUBBED;
+    }
+    /**
+     * Filters the value in password=\"x\". The rule for key=value reads only the
+     * backslashes there. A value with no end quote ends at the next space.
+     */
+    private static function scrubEscapedValues(string $text): string
+    {
+        $mark = self::FILTERED . self::BACKSLASH;
+        $out = '';
+        $copied = 0;
+        while (($position = strpos($text, $mark, $copied)) !== false) {
+            $slashes = strspn($text, self::BACKSLASH, $position + strlen(self::FILTERED));
+            $start = $position + strlen(self::FILTERED) + $slashes;
+            $quote = $text[$start] ?? '';
+            if ($quote !== '"' && $quote !== "'") {
+                $out .= substr($text, $copied, $position - $copied) . self::FILTERED;
+                $copied = $start;
+
+                continue;
+            }
+            $start++;
+            $quote = str_repeat('\\', $slashes) . $quote;
+            $end = self::quotedEnd($text, $start, $quote) ?? $start + strcspn($text, self::VALUE_END, $start);
+            $out .= substr($text, $copied, $position - $copied) . $quote . self::FILTERED;
+            $copied = substr($text, $start, strlen(self::FILTERED)) === self::FILTERED ? $start + strlen(self::FILTERED) : $end;
+        }
+
+        return $out . substr($text, $copied);
+    }
+
+    /**
+     * Filters the keys in the value of another key, for example
+     * url='https://host/?password=x'. All the other rules are complete, and this
+     * method only removes text. So it cannot show a secret that they removed.
+     * Each value in quotes is its own text: a rule never reads past its end.
+     *
+     * @param  int  $depth  The number of values around this text.
+     */
+    private function scrubInnerValues(string $text, int $depth = 0): string
+    {
+        if (strpbrk($text, '=:') === false) {
+            return $text;
+        }
         $out = '';
         $copied = 0;
         $offset = 0;
         while (($found = preg_match(self::PAIR_PATTERN, $text, $match, PREG_OFFSET_CAPTURE, $offset)) === 1) {
-            [$whole, $position] = $match[0];
-            $name = $match[2][0];
+            $start = $match[0][1] + strlen($match[0][0]);
             $quote = isset($match[5]) ? '' : $match[4][0] ?? '';
             $separator = isset($match[5]) ? '=' : trim($match[3][0] ?? '');
-            $start = $position + strlen($whole);
-            $offset = $start - strlen($quote);
-            // In "a"password": "x", the quote before the key ends another text.
-            $isApart = $position === 0 || preg_match('/[A-Za-z0-9_.\-\[\]]/', $text[$position - 1]) !== 1;
-            $hasQuotes = $match[1][0] !== '';
-            $isHidden = match ($separator) {
-                '=>' => $hasQuotes && $this->isStrong($name),
-                // "key: value" with no quotes is often prose, for example "code: 'E1'".
-                ':' => $hasQuotes && ($isApart || strlen($match[1][0]) > 1) && $this->isSensitive($name),
-                default => ($isApart || strlen($match[1][0]) !== 1) && $this->isSensitive($name),
-            };
-            if (! $isHidden) {
-                continue;
-            }
-            $end = $quote === '' ? $start + strcspn($text, self::VALUE_END, $start) : self::quotedEnd($text, $start, $quote);
-            if ($end === null) {
-                continue;
-            }
-            $value = substr($text, $start, $end - $start);
+            $isHidden = $this->hidesValue($text, $match[0][1], $match[1][0], $match[2][0], $separator);
             if ($quote === '') {
+                $offset = $start;
+                if (! $isHidden) {
+                    // The value can start with a key, for example a=password=x.
+                    continue;
+                }
+                $value = substr($text, $start, strcspn($text, self::VALUE_END, $start));
                 // The backslash of a quote after the value is not part of the value.
-                $end -= strlen($value) - strlen(rtrim($value, '\\'));
-            } elseif ($separator === '=>' && ($value === '' || preg_match(self::FIELD_RULES, $value) === 1)) {
-                continue;
+                $value = rtrim($value, '\\');
+                $next = $offset = $end = $start + strlen($value);
+            } else {
+                $end = self::quotedEnd($text, $start, $quote);
+                $next = $end === null ? null : $end + (substr($text, $end, strlen($quote)) === $quote ? strlen($quote) : 0);
+                if (! $isHidden && ($end === null || $depth === self::MAX_VALUE_DEPTH)) {
+                    $offset = $start - strlen($quote);
+
+                    continue;
+                }
+                if ($end === null) {
+                    if ($depth === 0 && strlen($quote) === 1) {
+                        $offset = $start - 1;
+
+                        continue;
+                    }
+                    // The text is cut. In a value, the secret can have spaces.
+                    $end = $depth > 0 ? strlen($text) : $start + strcspn($text, self::VALUE_END, $start);
+                }
+                $offset = $next ?? $end;
+                $value = substr($text, $start, $end - $start);
             }
-            $out .= substr($text, $copied, $start - $copied) . self::FILTERED;
-            $copied = $end;
-            $offset = $end + strlen($quote);
+            if ($isHidden) {
+                // Without an end quote, the value can be [Filtered] already.
+                $isKept = $value === self::FILTERED || ($value === '' && $next === null) || ($separator === '=>' && ($value === '' || preg_match(self::FIELD_RULES, $value) === 1));
+                $clean = $isKept ? $value : self::FILTERED;
+            } else {
+                $clean = $this->scrubInnerValues($value, $depth + 1);
+            }
+            if ($clean !== $value) {
+                $out .= substr($text, $copied, $start - $copied) . $clean;
+                $copied = $end;
+            }
         }
 
         // PCRE stopped at one of its limits. The text can still have a secret.
         return $found === false ? self::NOT_SCRUBBED : $out . substr($text, $copied);
+    }
+
+    /**
+     * True when the value of this key is a secret.
+     *
+     * @param  int  $position  The start of the key with its quote.
+     * @param  string  $quote  The quote of the key, or an empty string.
+     */
+    private function hidesValue(string $text, int $position, string $quote, string $name, string $separator): bool
+    {
+        if ($separator === '=>') {
+            return $quote !== '' && $this->isStrong($name);
+        }
+        if (strlen($quote) === 1 && $position > 0 && preg_match('/[A-Za-z0-9_.\-\[\]]/', $text[$position - 1]) === 1) {
+            // In "a"password": "x", the quote before the key ends another text.
+            return false;
+        }
+
+        // "key: value" with no quotes is often prose, for example "code: 'E1'".
+        return ($separator !== ':' || $quote !== '') && $this->isSensitive($name);
     }
 
     /**

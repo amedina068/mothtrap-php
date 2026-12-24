@@ -190,7 +190,7 @@ final class ErrorHandler
         }
         $isKnown = $this->knownError === [$error['message'], $error['file'], $error['line']];
         $this->knownError = [$error['message'], $error['file'], $error['line']];
-        if ($isKnown) {
+        if ($isKnown || $this->client->wasFatalErrorCaptured($error['message'], $error['file'], $error['line'])) {
             return;
         }
         if ($this->rethrown && str_starts_with($error['message'], 'Uncaught ')) {

@@ -37,7 +37,7 @@ The value of a sensitive key becomes `[Filtered]`. Upper case, `-`, `_` and came
 |---|---|
 | The key contains the word | `password`, `token`, `secret`, `session`, `cookie`, `signature`, `jwt`, `bearer`, `sessid`, `passphrase`, `credential`, `encryption_key`, `license_key`, `recovery_code`, `access_code`, `security_code`, `verification_code`, `passcode`, `otpcode`, `contrase` and more |
 | The word is a whole part of the key, for example `otp_code` and `pin2` | `sig`, `otp`, `pin`, `sid`, `cvc`, `pass_code`, `pass_word`, `pass_phrase`, `cc_number` |
-| A part of the key starts or ends with the word, for example `userssn` and `dsn_url` | `ssn`, `dsn` |
+| A part of the key starts with the word, or no vowel follows the word, for example `dsn_url` and `userssnlast4` | `ssn`, `dsn` |
 | The word is the last part of the key, for example `db_pass` | `pass`, `dbpass` |
 | The word is the whole key, or the part after `.` or `[`, for example `user[code]` | `code`, `key`, `clave` |
 

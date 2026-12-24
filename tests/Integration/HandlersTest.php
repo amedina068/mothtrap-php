@@ -231,6 +231,10 @@ final class HandlersTest extends TestCase
         self::assertSame('php.error_handler', $event['exceptions'][0]['mechanism']['type']);
 
         ReferenceServer::reset();
+        self::assertSame(255, $this->runScript('user-error.php', arguments: ['app capture'])[0]);
+        self::assertSame(['PHP: stop now'], array_values(array_filter(self::messages(), static fn(string $message): bool => ! str_contains($message, 'deprecated'))));
+
+        ReferenceServer::reset();
         self::assertSame(0, $this->runScript('user-error.php', arguments: ['app handler'])[0]);
         self::assertSame([], self::messages());
     }
