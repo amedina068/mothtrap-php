@@ -14,7 +14,11 @@ use Throwable;
  */
 final class ErrorHandler
 {
-    public const FATAL_TYPES = E_ERROR | E_PARSE | E_CORE_ERROR | E_CORE_WARNING | E_COMPILE_ERROR | E_COMPILE_WARNING;
+    /**
+     * PHP ends the script after an E_USER_ERROR or an E_RECOVERABLE_ERROR that
+     * no handler handles.
+     */
+    public const FATAL_TYPES = E_ERROR | E_PARSE | E_CORE_ERROR | E_CORE_WARNING | E_COMPILE_ERROR | E_COMPILE_WARNING | E_USER_ERROR | E_RECOVERABLE_ERROR;
 
     private const RESERVED_BYTES = 16 * 1024;
 
@@ -31,6 +35,11 @@ final class ErrorHandler
     private $previousErrorHandler = null;
 
     private bool $rethrown = false;
+
+    /** @var array{string, string, int}|null The last PHP error that the SDK reported or skipped. */
+    private ?array $knownError = null;
+
+    private bool $finished = false;
 
     private function __construct(private Client $client) {}
 
@@ -49,7 +58,9 @@ final class ErrorHandler
         $handler->reserved = str_repeat('x', self::RESERVED_BYTES);
         $handler->previousExceptionHandler = Host::ask(static fn(): ?callable => set_exception_handler($handler->handleException(...)));
         Host::ask($handler->registerErrorHandler(...));
-        self::atShutdown($client, $handler->handleShutdown(...));
+        // The load of a class needs memory, and a full memory has none.
+        class_exists(Quiet::class);
+        self::atShutdown($client, $handler->handleShutdown(...), $handler->finishOnce(...));
 
         return $handler;
     }
@@ -86,11 +97,17 @@ final class ErrorHandler
 
     /**
      * @param  Closure(): void  $call
+     * @param  Closure(): void  $last  The send. PHP runs it after the shutdown functions of the app, or at the end of the process when one of these functions ends the script.
      */
-    private static function atShutdown(Client $client, Closure $call): void
+    private static function atShutdown(Client $client, Closure $call, Closure $last): void
     {
         if (function_exists('register_shutdown_function')) {
-            register_shutdown_function($call);
+            AtExit::run($last);
+            register_shutdown_function(static function () use ($call, $last): void {
+                $call();
+                AtExit::run($last);
+                register_shutdown_function($last);
+            });
 
             return;
         }
@@ -102,10 +119,12 @@ final class ErrorHandler
      */
     public static function registerFlush(Client $client): void
     {
-        self::atShutdown($client, static function () use ($client): void {
-            // A second shutdown function runs after the shutdown functions of
-            // the app, so the SDK sends after them.
-            register_shutdown_function(static fn() => self::finish($client));
+        $isFinished = false;
+        self::atShutdown($client, static function (): void {}, static function () use ($client, &$isFinished): void {
+            if (! $isFinished) {
+                $isFinished = true;
+                self::finish($client);
+            }
         });
     }
 
@@ -135,6 +154,7 @@ final class ErrorHandler
             if (($this->client->options->captureErrorTypes & $level) !== 0) {
                 $exception = new ErrorException($message, 0, $level, $file, $line);
                 $this->client->captureException($exception, ['type' => 'php.error_handler', 'handled' => false], self::errorLevel($level));
+                $this->knownError = [$message, $file, $line];
             } else {
                 $this->client->addBreadcrumb(
                     sprintf('%s: %s in %s:%d', Event\EventFactory::errorName($level), $message, $file, $line),
@@ -159,26 +179,52 @@ final class ErrorHandler
         if ($this->reserved !== null) {
             $this->reserved = null;
         }
+        $this->captureFatalError();
+    }
+
+    private function captureFatalError(): void
+    {
         $error = self::lastError();
-        if ($error !== null && ($error['type'] & self::FATAL_TYPES) !== 0) {
-            $isUncaught = str_starts_with($error['message'], 'Uncaught ');
-            if (! ($this->rethrown && $isUncaught)) {
-                if (str_contains($error['message'], 'Allowed memory size')) {
-                    Host::ask($this->raiseMemoryLimit(...));
-                }
-                $this->client->captureEvent($this->client->eventFactory()->fromFatalError(
-                    $error['message'],
-                    $error['file'],
-                    $error['line'],
-                    $error['type'],
-                    // PHP 8.5 and later.
-                    $error['trace'] ?? [],
-                ));
-            }
+        if ($error === null || ($error['type'] & self::FATAL_TYPES) === 0) {
+            return;
         }
-        // Send after the shutdown functions of the app.
-        $client = $this->client;
-        register_shutdown_function(static fn() => self::finish($client));
+        $isKnown = $this->knownError === [$error['message'], $error['file'], $error['line']];
+        $this->knownError = [$error['message'], $error['file'], $error['line']];
+        if ($isKnown) {
+            return;
+        }
+        if ($this->rethrown && str_starts_with($error['message'], 'Uncaught ')) {
+            // PHP prints the exception that handleException() reported.
+            $this->rethrown = false;
+
+            return;
+        }
+        if (str_contains($error['message'], 'Allowed memory size')) {
+            Host::ask($this->raiseMemoryLimit(...));
+        }
+        $this->client->captureEvent($this->client->eventFactory()->fromFatalError(
+            $error['message'],
+            $error['file'],
+            $error['line'],
+            $error['type'],
+            // PHP 8.5 and later.
+            $error['trace'] ?? [],
+        ));
+    }
+
+    /**
+     * A shutdown function and the objects of AtExit call this method. Only the
+     * first call works, so the SDK does not use its 2 seconds two times.
+     */
+    private function finishOnce(): void
+    {
+        if ($this->finished) {
+            return;
+        }
+        $this->finished = true;
+        // A shutdown function of the app can end with an uncaught exception.
+        $this->captureFatalError();
+        self::finish($this->client);
     }
 
     private static function finish(Client $client): void
