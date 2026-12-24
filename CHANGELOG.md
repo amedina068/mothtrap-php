@@ -11,8 +11,8 @@ All notable changes to `mothtrap/mothtrap-php` (formerly `rustybar/rustybar-php`
 - A memory limit error arrives when many small strings fill the memory. Before, the SDK had no memory to load one of its classes.
 - An `E_USER_ERROR` or an `E_RECOVERABLE_ERROR` that ends the script makes an event, also with no `capture_error_types`. If a handler of the app handles the error, it makes no event.
 - The scrubber keeps a number that starts with `20`, for example the date `2026-12-24 102030457`. No card starts with `20`.
-- The scrubber keeps `className`, `businessName`, `processName`, `goodsName`, `adsNumber` and similar names. Before, `ssn` and `dsn` matched in the middle of a key. They now match only a whole part, for example `user_ssn`, `ssnNumber` and `sentry_dsn`. If your app has a name with no border, for example `userssn` or `mysqldsn`, add it to `scrub_fields`.
-- The scrubber keeps `authentic`, `authenticity`, `possession` and `assessId`.
+- The scrubber keeps `className`, `businessName`, `processName`, `goodsName`, `adsNumber` and similar names. Before, `ssn` and `dsn` matched in the middle of a key. Now a part of the key must start or end with the word, for example `userssn`, `ssn_last4` and `mysqldsn`.
+- The scrubber keeps `authentic`, `authenticity`, `possession`, `assessId`, `secretary`, `secretaria`, `secretario` and `secretariat`. `secretary_token` stays filtered.
 - If a log message has one of these names or values, its text can change, and Mothtrap can make a new issue one time.
 
 ## [0.8.0] - 2026-12-24

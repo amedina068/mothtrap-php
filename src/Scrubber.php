@@ -16,7 +16,7 @@ namespace Mothtrap;
  * The SDK adds more rules that the server does not have yet (audit P1, P3
  * and P4). README.md, "Privacy defaults", lists them:
  *
- * - More key words: SDK_WORDS, PART_WORDS and KEY_WORDS.
+ * - More key words: SDK_WORDS, PART_WORDS, EDGE_WORDS and KEY_WORDS.
  * - Usual words that are not sensitive: NORMAL_WORDS and NORMAL_PARENTS.
  * - Value patterns for free text (VALUE_PATTERNS and the key=value rule).
  * - The values of command options with a sensitive name (CommandLine).
@@ -67,17 +67,34 @@ final class Scrubber
      * the key still obey the rules, for example "author_token", "authorssn",
      * "authorspin" and "posSession".
      */
-    private const NORMAL_WORDS = '~author(?![_\s-]?i[sz])(?:(?:s|ed|ing|ity|ship)(?:(?![a-z])|(?=(?:sig|otp|pin|sid|cvcs?|ssn(?:s|o|um|umber)?|dsns?|cc_?number|(?:db)?pass)\d*(?![a-z]))))?'
+    private const NORMAL_WORDS = '~author(?![_\s-]?i[sz])(?:(?:s|ed|ing|ity|ship)(?:(?![a-z])|(?=(?:sig|otp|pin|sid|cvcs?|cc_?number|(?:db)?pass)\d*(?![a-z]))))?'
         . '|(?:token|session)s?_?(?:count|limit|lifetime|minutes|seconds)(?=\]|$)'
         . '|authentic(?!a)|possession|assess(?=id)~D';
 
     /**
+     * The secretary of an office, in English and Spanish, contains "secret".
+     * The second rule reads the split key, and there the word needs a border
+     * after it. So "secretaryName" stays, and "secretaryname" does not.
+     */
+    private const SECRETARY = '~secretar(?:y|ies|iats?|ias?|ios?)~';
+
+    private const SECRETARY_PART = '~secretar(?:y|ies|iats?|ias?|ios?)(?![a-z])~';
+
+    /**
      * Short words. They match only a whole part of the key. The parts are
      * split at "_", ".", "[" and "]". So "otp_code" matches and "footprint"
-     * does not. "className" and "goodsName" have "ssn" and "dsn" in the middle.
-     * A part can end with a number, for example "pin2".
+     * does not. A part can end with a number, for example "pin2".
      */
-    public const PART_WORDS = ['sig', 'otp', 'pin', 'sid', 'cvc', 'cvcs', 'ccnumber', 'ssn', 'ssns', 'ssno', 'ssnum', 'ssnumber', 'dsn', 'dsns'];
+    public const PART_WORDS = ['sig', 'otp', 'pin', 'sid', 'cvc', 'cvcs', 'ccnumber'];
+
+    /**
+     * Short words that match the start or the end of a part, split as for
+     * PART_WORDS. So "ssnLast4", "userssn" and "mysqldsn" match. "className"
+     * and "goodsname" have the word in the middle and do not match.
+     */
+    public const EDGE_WORDS = ['ssn', 'dsn'];
+
+    private const EDGE_PATTERN = '~^(?:ssn|dsn)|(?:ssn|dsn)s?$~';
 
     /**
      * Short words that match only the last part of the key, split as for
@@ -359,8 +376,8 @@ final class Scrubber
 
     private function matchesWords(string $key, string $split): bool
     {
-        $normal = preg_replace(self::NORMAL_WORDS, '_', self::normalizeKey($key));
-        $split = preg_replace(self::NORMAL_WORDS, '_', $split);
+        $normal = preg_replace([self::NORMAL_WORDS, self::SECRETARY], '_', self::normalizeKey($key));
+        $split = preg_replace([self::NORMAL_WORDS, self::SECRETARY_PART], '_', $split);
         $parts = preg_split('/[_.\[\]]+/', (string) $split, -1, PREG_SPLIT_NO_EMPTY);
         $names = preg_split('/[.\[\]]+/', (string) $split, -1, PREG_SPLIT_NO_EMPTY);
         if ($normal === null || $split === null || $parts === false || $names === false) {
@@ -378,6 +395,7 @@ final class Scrubber
         $parts = array_filter(array_map(static fn(string $part): string => rtrim($part, '0123456789'), $parts), static fn(string $part): bool => $part !== '');
         $last = (string) array_pop($parts);
         if (array_intersect([...$parts, $last], self::PART_WORDS) !== []
+            || preg_grep(self::EDGE_PATTERN, [...$parts, $last]) !== []
             || (in_array($last, self::LAST_PART_WORDS, true) && ! ($last === 'pass' && end($parts) === 'boarding'))) {
             return true;
         }

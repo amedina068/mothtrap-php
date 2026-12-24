@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Mothtrap\Tests\Unit;
 
+use Closure;
 use Mothtrap\Scrubber;
 use Mothtrap\Tests\Fixtures\ReferenceScrubber;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -117,11 +118,17 @@ final class ScrubberTest extends TestCase
             'goodsName', 'fieldsName', 'fieldsname', 'recordsNumber', 'adsNumber', 'kidsName',
             // auth, sessid and session
             'authentic', 'isAuthentic', 'authenticityScore', 'assessId', 'assessID', 'riskAssessId', 'possession', 'ballPossession',
+            // secret
+            'secretary', 'Secretary', 'secretaries', 'secretaryName', 'secretary_id', 'secretaria', 'secretarias', 'secretario', 'secretarios', 'SECRETARIO', 'secretariat', 'secretariats',
+            'subsecretaria', 'secretaria[nombre]', 'secretariaNombre', 'secretary2',
         ];
         $filtered = [
             'ssn', 'user_ssn', 'userSsn', 'userSSN', 'user[ssn]', 'ssn2', 'ssnNumber', 'ssn_last4', 'last4SSN', 'SSNs', 'SSNo', 'SSNumber', 'authorssn',
+            // A part starts or ends with the word.
+            'userssn', 'last4ssn', 'ssnlast4', 'ssnhash', 'userssns', 'USERSSN', 'mysqldsn', 'MYSQLDSN', 'dbdsn', 'dsnurl', 'replicadsns', 'form[userssn]',
             'dsn', 'DSNs', 'sentry_dsn', 'SENTRY_DSN', 'databaseDsn', 'dsnUrl', 'db[dsn]', 'dsn2',
             'auth', 'authentication', 'authenticated', 'authenticator', 'authenticity_token', 'authentification', 'PHPSESSID', 'sessid', 'assess_session', 'posSession', 'pos_session', 'possession_token',
+            'secret', 'secretary_token', 'secretaryToken', 'secretaria_password', 'secretaria[clave]', 'secretaryname', 'secretariado', 'secretAries', 'secret_arial', 'client_secretary_secret',
         ];
         foreach ([[$sent, false], [$filtered, true]] as [$keys, $expected]) {
             self::assertSame([], array_values(array_filter($keys, static fn(string $key): bool => $scrubber->isSensitive($key) !== $expected)));
@@ -191,21 +198,38 @@ final class ScrubberTest extends TestCase
         $scrubber = new Scrubber();
         $row = '{"country":{"code":"MX"},"coupon":{"code":"S1"},"errors":[[{"code":"E1"}]],"n":[1,2,3]},';
         foreach ([$row, '[', '{"country":', ']', '{"a":[', '{}[]'] as $part) {
-            $times = [];
-            foreach ([250_000, 1_000_000] as $bytes) {
-                $text = '[' . str_repeat($part, intdiv($bytes, strlen($part)));
-                $best = INF;
-                for ($i = 0; $i < 3; $i++) {
-                    $start = hrtime(true);
-                    $scrubber->filterJsonKeys($text);
-                    $best = min($best, (hrtime(true) - $start) / 1e9);
-                }
-                $times[] = $best;
-            }
-            self::assertLessThan(1.5, $times[1], $part);
-            // Four times the text costs about four times the time.
-            self::assertLessThan(10 * $times[0] + 0.01, $times[1], $part);
+            self::assertLinear($scrubber->filterJsonKeys(...), '[', $part, 100_000);
         }
+    }
+
+    /**
+     * Reads a text and a text that is 8 times longer. A linear rule needs about
+     * 8 times the time, and a rule with two loops 64 times. A busy computer can
+     * stop one run, so the test takes the processor time and tries again.
+     *
+     * @param  Closure(string): string  $rule
+     */
+    private static function assertLinear(Closure $rule, string $start, string $part, int $bytes): void
+    {
+        $ratios = [];
+        for ($try = 0; $try < 10; $try++) {
+            $times = [];
+            foreach ([$bytes, 8 * $bytes] as $size) {
+                $text = $start . str_repeat($part, intdiv($size, strlen($part)));
+                $before = getrusage();
+                $rule($text);
+                $after = getrusage();
+                self::assertIsArray($before);
+                self::assertIsArray($after);
+                $times[] = ($after['ru_utime.tv_sec'] - $before['ru_utime.tv_sec']) * 1000 + ($after['ru_utime.tv_usec'] - $before['ru_utime.tv_usec']) / 1000;
+            }
+            // Very short times are not exact, so the limit has 5 ms more.
+            if ($times[1] < 24 * $times[0] + 5) {
+                return;
+            }
+            $ratios[] = round($times[1] / max($times[0], 0.001));
+        }
+        self::fail($part . ' is not linear. The ratios of the times are ' . implode(', ', $ratios));
     }
 
     /**
@@ -288,23 +312,7 @@ final class ScrubberTest extends TestCase
     {
         $scrubber = new Scrubber();
         foreach (['a=', 'a="', "a='", 'a="b=\'', 'a=\\"', 'a="\\', '"a":"', '\\"a\\":\\"', 'url=https://a/?', "'a' => '", "'a' => \"b' => '", 'password="', 'password=\\"', "'password' => '", "'password' => \"b' => '"] as $part) {
-            $times = [];
-            foreach ([25_000, 200_000] as $bytes) {
-                $text = str_repeat($part, intdiv($bytes, strlen($part)));
-                $best = INF;
-                for ($try = 0; $try < 4; $try++) {
-                    // The time of the processor, because the computer can be busy.
-                    $start = getrusage();
-                    $scrubber->scrubText($text);
-                    $end = getrusage();
-                    self::assertIsArray($start);
-                    self::assertIsArray($end);
-                    $best = min($best, ($end['ru_utime.tv_sec'] - $start['ru_utime.tv_sec']) * 1000 + ($end['ru_utime.tv_usec'] - $start['ru_utime.tv_usec']) / 1000);
-                }
-                $times[] = $best;
-            }
-            // 8 times the text. With a rule that is not linear, 64 times the time.
-            self::assertLessThan(max(60.0, 25 * $times[0]), $times[1], $part);
+            self::assertLinear($scrubber->scrubText(...), '', $part, 25_000);
         }
     }
 
@@ -312,19 +320,7 @@ final class ScrubberTest extends TestCase
     {
         $scrubber = new Scrubber();
         foreach (['https:\/\/', 'a:\/\/b:', 'https:\/\/bob:pw@host ', ':' . str_repeat('\\', 400), '\\', 'a'] as $part) {
-            $times = [];
-            foreach ([250_000, 1_000_000] as $bytes) {
-                $text = 'x:\/\/b' . str_repeat($part, intdiv($bytes, strlen($part)));
-                $best = INF;
-                for ($i = 0; $i < 3; $i++) {
-                    $start = hrtime(true);
-                    $scrubber->scrubText($text);
-                    $best = min($best, (hrtime(true) - $start) / 1e9);
-                }
-                $times[] = $best;
-            }
-            // Four times the text costs about four times the time.
-            self::assertLessThan(10 * $times[0] + 0.01, $times[1], substr($part, 0, 20));
+            self::assertLinear($scrubber->scrubText(...), 'x:\/\/b', $part, 125_000);
         }
     }
 

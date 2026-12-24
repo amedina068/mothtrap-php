@@ -36,13 +36,14 @@ The value of a sensitive key becomes `[Filtered]`. Upper case, `-`, `_` and came
 | Rule | Words |
 |---|---|
 | The key contains the word | `password`, `token`, `secret`, `session`, `cookie`, `signature`, `jwt`, `bearer`, `sessid`, `passphrase`, `credential`, `encryption_key`, `license_key`, `recovery_code`, `access_code`, `security_code`, `verification_code`, `passcode`, `otpcode`, `contrase` and more |
-| The word is a whole part of the key, for example `otp_code` and `pin2` | `sig`, `otp`, `pin`, `sid`, `cvc`, `ssn`, `dsn`, `pass_code`, `pass_word`, `pass_phrase`, `cc_number` |
+| The word is a whole part of the key, for example `otp_code` and `pin2` | `sig`, `otp`, `pin`, `sid`, `cvc`, `pass_code`, `pass_word`, `pass_phrase`, `cc_number` |
+| A part of the key starts or ends with the word, for example `userssn` and `dsn_url` | `ssn`, `dsn` |
 | The word is the last part of the key, for example `db_pass` | `pass`, `dbpass` |
 | The word is the whole key, or the part after `.` or `[`, for example `user[code]` | `code`, `key`, `clave` |
 
 These keys stay:
 
-- `author` and its forms, for example `author_id`. A number of tokens or of sessions, for example `token_count`. `boarding_pass`, `status_code`, `cache_key` and `pass_rate`. `className`, `goodsName`, `assessId`, `authentic` and `possession`.
+- `author` and its forms, for example `author_id`. A number of tokens or of sessions, for example `token_count`. `boarding_pass`, `status_code`, `cache_key` and `pass_rate`. `className`, `goodsName`, `assessId`, `authentic`, `possession`, `secretary` and `secretaria`.
 - `code` after `country`, `currency`, `postal`, `zip`, `error`, `status` or `exception`, for example `country[code]`. `key` after `sort` and `cache`.
 - `card` and `salt`. The rule for card numbers applies to their values.
 

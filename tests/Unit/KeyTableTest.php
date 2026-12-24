@@ -58,7 +58,7 @@ final class KeyTableTest extends TestCase
         $scrubber = new Scrubber();
         $sent = [];
         foreach (['author', 'authors', 'authored', 'authoring', 'authority', 'authorship'] as $usual) {
-            foreach ([...Scrubber::DEFAULT_WORDS, ...Scrubber::SDK_WORDS, ...Scrubber::PART_WORDS, ...Scrubber::LAST_PART_WORDS] as $secret) {
+            foreach ([...Scrubber::DEFAULT_WORDS, ...Scrubber::SDK_WORDS, ...Scrubber::PART_WORDS, ...Scrubber::EDGE_WORDS, ...Scrubber::LAST_PART_WORDS] as $secret) {
                 foreach (['', '_', '-', '.'] as $separator) {
                     $keys = [$usual . $separator . $secret, $usual . $separator . $secret . '2', strtoupper($usual) . $separator . $secret, $usual . $separator . ucfirst($secret), $secret . $separator . $usual];
                     array_push($sent, ...array_filter($keys, static fn(string $key): bool => ! $scrubber->isSensitive($key)));
