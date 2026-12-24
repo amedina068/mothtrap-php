@@ -173,7 +173,7 @@ final class Scrubber
      * a letter and a digit. A token needs 16 or more characters, because
      * a parser writes "unexpected token: name1".
      */
-    private string $colonPattern;
+    private ?string $colonPattern = null;
 
     /** @var array<string, bool> */
     private array $sensitive = [];
@@ -186,8 +186,6 @@ final class Scrubber
         $extraWords = array_map(self::normalizeKey(...), $extraWords);
         $this->words = array_values(array_unique([...self::DEFAULT_WORDS, ...self::SDK_WORDS, ...$extraWords]));
         $this->strongWords = array_values(array_filter(array_unique([...self::STRONG_WORDS, ...$extraWords]), static fn(string $word): bool => $word !== ''));
-        $names = implode('|', array_map(static fn(string $word): string => str_replace('_', '[_\\-]', preg_quote($word, '~')), $this->strongWords));
-        $this->colonPattern = '~(?<![A-Za-z0-9_.\-\[\]])([A-Za-z_][A-Za-z0-9_.\-]*+)(?<=' . $names . ')(:[ \t]*+)([^\s,;"\'()<>{}\[\]]{6,}+)~i';
     }
 
     public static function normalizeKey(string $key): string
@@ -526,13 +524,20 @@ final class Scrubber
         }
 
         return preg_replace_callback(
-            $this->colonPattern,
+            $this->colonPattern ??= $this->colonPattern(),
             static fn(array $match): string => preg_match('/[0-9]/', $match[3]) === 1 && preg_match('/[A-Za-z]/', $match[3]) === 1
                 && (strlen($match[3]) >= 16 || ! str_ends_with(strtolower($match[1]), 'token'))
                 ? $match[1] . $match[2] . self::FILTERED
                 : $match[0],
             $text,
         ) ?? self::NOT_SCRUBBED;
+    }
+
+    private function colonPattern(): string
+    {
+        $names = implode('|', array_map(static fn(string $word): string => str_replace('_', '[_\\-]', preg_quote($word, '~')), $this->strongWords));
+
+        return '~(?<![A-Za-z0-9_.\-\[\]])([A-Za-z_][A-Za-z0-9_.\-]*+)(?<=' . $names . ')(:[ \t]*+)([^\s,;"\'()<>{}\[\]]{6,}+)~i';
     }
 
     private function isStrong(string $name): bool
