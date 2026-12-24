@@ -4,6 +4,27 @@ All notable changes to `mothtrap/mothtrap-php` (formerly `rustybar/rustybar-php`
 
 ## [Unreleased]
 
+### Changed
+
+- The context `exception` has the code of an exception, when it is not 0, and the SQLSTATE of a database error. If the app sets a context with this name, the values of the app win.
+- A field of the user that the protocol does not know goes to `user.data`. Before, it disappeared.
+- `email`, `name`, `username` and the IP address in `user.data` need the options `send_user_email`, `send_user_name` and `send_user_ip`. Before, only the same fields of `user` did.
+- `send_exception_properties` never sends a property with the name `config`, `request`, `response` or `headers`.
+- `ignore_exceptions` also applies to the exception that `captureEvent()` gets as its second argument.
+- The SDK reads `MOTHTRAP_ENABLED` when the option `enabled` is not set.
+- The scrubber keeps `author`, `author_id`, `token_count`, `session_minutes`, `boarding_pass`, `country[code]`, `sort[key]` and similar names. The README section "Privacy defaults" has the rules.
+- The scrubber filters `DBPass`, `access_code`, `security_code` and `verification_code`.
+- The scrubber keeps the rules of a form in a source line, for example `'password' => 'required'`.
+- If a log message has one of these names with a value, its text changes, and Mothtrap can make a new issue one time.
+
+### Added
+
+- The options `ignore_messages`, `ignore_transactions`, `ignore_loggers` and `min_level`. The README section "Choose what to report" describes them.
+- The option `debug` (`MOTHTRAP_DEBUG`). It writes one log line for each event that does not go out, with the cause.
+- The option `scrub_allow`: key names that the scrubber keeps. The rules for the values still apply.
+- The option `tags`: tags for all events. `Client::reset()` keeps them.
+- `Client::resolveTransactionUsing()`, `Client::ignoresLogger()` and `Client::explainDrop()` for the integrations of a framework.
+
 ## [0.7.0] - 2026-12-24
 
 ### Changed

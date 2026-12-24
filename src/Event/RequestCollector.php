@@ -222,6 +222,6 @@ final class RequestCollector
 
     public static function scrubber(Options $options): Scrubber
     {
-        return new Scrubber($options->scrubFields);
+        return new Scrubber($options->scrubFields, $options->scrubAllow);
     }
 }

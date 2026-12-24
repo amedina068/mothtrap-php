@@ -102,6 +102,53 @@ A message with a placeholder, such as `{order}`, keeps its template. Mothtrap gr
 
 Each method does nothing before `init()`. Each method catches its own errors. The SDK never throws into the app.
 
+## Choose what to report
+
+These options apply to automatic and to manual captures. The SDK reads them in the order of the table, and an ignored event costs almost no time.
+
+| Option | Default | Effect |
+|---|---|---|
+| `enabled` | `MOTHTRAP_ENABLED`, else `true` | `false` turns off all sends. Use it in tests. |
+| `min_level` | none | The lowest level that goes out: `debug`, `info`, `warning`, `error`, `critical` or `fatal`. |
+| `ignore_exceptions` | `[]` | Class names. The SDK ignores an exception of these classes and their subclasses. |
+| `ignore_loggers` | `[]` | Names of loggers, from the field `logger` of the event. |
+| `ignore_transactions` | `[]` | Names of transactions, for example `GET /up`. |
+| `ignore_messages` | `[]` | Parts of the message. For an exception, this is its own message, not the message of a previous exception. |
+| `sample_rate` | `1.0` | The share of the events that the SDK sends, from 0 to 1. |
+| `before_send` | `null` | `fn (array $event, ?Throwable $hint): ?array`. Changes the event, or returns `null` to drop it. If it throws, the SDK drops the event, because the event can still have private data. |
+| `debug` | `MOTHTRAP_DEBUG`, else `false` | Writes one log line for each event that does not go out, with the cause. The line has no data of the event. |
+
+A pattern is a text. Upper case and lower case are different.
+
+- In `ignore_messages`, the message must contain the text.
+- In `ignore_loggers` and `ignore_transactions`, the name must be equal to the text. `*` stands for any characters.
+- A text between two `/` is a regular expression, for example `/^timeout/i`.
+
+If the SDK cannot read a pattern, it logs one line and ignores only that pattern.
+
+Ignore the noise of a health check and of a bot:
+
+```php
+Mothtrap::init([
+    'ignore_transactions' => ['GET /up', 'GET /health/*'],
+    'ignore_messages' => ['Connection reset by peer', '/^Invalid user agent/i'],
+]);
+```
+
+Send only errors, and find out why an event is missing:
+
+```php
+Mothtrap::init(['min_level' => 'error', 'debug' => true]);
+```
+
+Decide with your own code:
+
+```php
+Mothtrap::init([
+    'before_send' => fn (array $event, ?Throwable $hint): ?array => $hint instanceof ApiError && $hint->isTemporary() ? null : $event,
+]);
+```
+
 ## Send a deploy
 
 A deploy tells Mothtrap that a release went to an environment, and which commit it holds. Then Mothtrap knows the commit of each event of that release. A deploy needs Mothtrap server v0.6.0 or later (protocol 1.2).
@@ -200,19 +247,18 @@ The SDK sends the header `Mothtrap-Protocol: 1.3`. It reads the rate limits from
 
 ## Options
 
+The section [Choose what to report](#choose-what-to-report) has the other options.
+
 | Option | Default | Effect |
 |---|---|---|
 | `url` | `MOTHTRAP_URL` | The base URL of the Mothtrap server. It must start with `https://`. The SDK accepts `http://` only for an internal host (see [HTTPS and internal hosts](#https-and-internal-hosts)). A URL with a user name or a password is not valid. If the URL is not valid, the SDK logs one error and sends nothing. |
 | `key` | `MOTHTRAP_KEY` | The server key of the project (`mts_...`). A key from before the rename starts with `rbs_` and stays valid. `var_dump()`, `print_r()`, `dd()` and `json_encode()` of the options show `[Filtered]` in place of the key. `var_export()` shows the key, so do not use it on the options. If the key has a space or a control character inside, the SDK logs one error and sends nothing. |
-| `enabled` | `true` | `false` turns off all sends. Use it in tests. |
 | `environment` | `MOTHTRAP_ENVIRONMENT`, else `production` | The environment of the events. |
 | `release` | `MOTHTRAP_RELEASE`, else the commit of `.git/HEAD` | The release of the events. The SDK reads the git files and runs no command. |
 | `dist` | `null` | The build of the release. |
 | `server_name` | the host name | The `server_name` of the events. |
-| `sample_rate` | `1.0` | The share of the events that the SDK sends, from 0 to 1. |
-| `before_send` | `null` | `fn (array $event, ?Throwable $hint): ?array`. Changes the event, or returns `null` to drop it. If it throws, the SDK drops the event, because the event can still have private data. |
 | `before_breadcrumb` | `null` | `fn (array $breadcrumb): ?array`. Changes the breadcrumb, or returns `null` to drop it. |
-| `ignore_exceptions` | `[]` | Class names. The SDK drops an exception of these classes and their subclasses. |
+| `tags` | `[]` | Tags for all events, for example `['region' => 'mx']`. `Client::reset()` keeps them. A tag of the scope or of the event with the same name wins. |
 | `max_breadcrumbs` | `50` | The number of breadcrumbs that the scope keeps (0 to 100). All the breadcrumbs together have 256 KiB of JSON at most. The oldest ones go away first. |
 | `send_user_email` | `false` | Sends `user.email`. |
 | `send_user_name` | `false` | Sends `user.username` and `user.name`. |
@@ -227,6 +273,7 @@ The SDK sends the header `Mothtrap-Protocol: 1.3`. It reads the rate limits from
 | `request_headers` | `[]` | More header names to send. The default allow list is `Accept`, `Accept-Language`, `Content-Type`, `Content-Length`, `Host`, `Origin`, `Referer`, `User-Agent`, `X-Request-Id` and `X-Forwarded-For`. The SDK sends `X-Forwarded-For` only when `send_user_ip` is `true` or when this option has the name. |
 | `scrub` | `true` | Removes secrets before the send. The rules are the default PII rules of the server, plus the rules of "Privacy defaults". |
 | `scrub_fields` | `[]` | More key words to remove. |
+| `scrub_allow` | `[]` | Key names that the scrubber keeps, for example `code` (see [Privacy defaults](#privacy-defaults)). |
 | `timeout` | `2.0` | The time limit of one flush, with all its batches, in seconds. The maximum is 2.0. |
 | `connect_timeout` | `1.0` | The connect timeout, in seconds. The maximum is 1.0. |
 | `mode` | `auto` | `request` sends at the end of the request. `worker` also sends while the process runs (see [Queue workers](#queue-workers-and-other-long-running-processes)). `auto` is `worker` in the CLI and `request` in a web server. |
@@ -270,20 +317,23 @@ The SDK reads the host from the URL text only. It does no DNS lookup. If a name 
 
 The SDK sends little personal data by default:
 
-- `user` has only `id`. The email, the name and the IP address need an option.
+- `user` has `id` and the fields that your app adds, for example `plan`. A field that Mothtrap does not know goes to `user.data`. The email, the name and the IP address need an option, also in `user.data`.
+- The context `exception` has the code of an exception, when it is not 0, and the SQLSTATE of a database error.
 - `request.headers` has only the allow list. `Authorization`, `Cookie`, `Set-Cookie` and `Proxy-Authorization` are never sent unless you add them by name.
-- No public property of an exception. A property can hold a name, a phone number or a bank account, and the scrubber does not know these values. If your exceptions have no such data, set `send_exception_properties` to `true`. Then the text, the numbers and the booleans of the public properties are in the context `exception`, for example `$orderId`.
+- No public property of an exception. A property can hold a name, a phone number or a bank account, and the scrubber does not know these values. If your exceptions have no such data, set `send_exception_properties` to `true`. Then the text, the numbers and the booleans of the public properties are in the context `exception`, for example `$orderId`. The names `config`, `request`, `response` and `headers` never go out.
 - No request body, no cookies, no environment variables and no frame arguments.
 - The scrubber puts `[Filtered]` in place of the value of each sensitive key (`password`, `token`, `secret`, `session`, `cookie` and more) and of each card number.
 
 The scrubber has these rules in addition to the default PII rules of the server:
 
-- More key words. A key that contains `signature`, `jwt`, `bearer`, `sessid`, `dsn`, `passphrase`, `credential`, `encryption_key`, `license_key`, `recovery_code` or `contrase` is sensitive. `sig`, `otp`, `pin` and `sid` must be a whole part of the key, for example `otp_code`. `pass` and `cvc` must be the last part, for example `db_pass`. `code`, `key` and `clave` must be the whole key or the part after `.` or `[`, for example `user[code]`. So `status_code`, `cache_key` and `pass_rate` stay.
-- A key in camel case has the same rules, for example `dbPass` and `accessKey`.
+- More key words. A key that contains `signature`, `jwt`, `bearer`, `sessid`, `dsn`, `passphrase`, `credential`, `encryption_key`, `license_key`, `recovery_code`, `access_code`, `security_code`, `verification_code` or `contrase` is sensitive. `sig`, `otp`, `pin` and `sid` must be a whole part of the key, for example `otp_code`. `pass` and `cvc` must be the last part, for example `db_pass`. `code`, `key` and `clave` must be the whole key or the part after `.` or `[`, for example `user[code]`. So `status_code`, `cache_key` and `pass_rate` stay.
+- A key in camel case has the same rules, for example `dbPass`, `DBPass` and `accessKey`.
+- These usual names stay: `author` and its forms, for example `author_id`. A number of tokens or of sessions, for example `token_count` and `session_minutes`. `boarding_pass`. `code` after a country, a currency, an error or a status, for example `country[code]`. `key` after `sort` or `cache`.
+- `scrub_allow` keeps more names. It is the exact name of a key, but upper case, `-` and `_` do not count. The rules for the values still apply, for example the rule for card numbers. If a name is also in `scrub_fields`, the scrubber filters it. The Mothtrap server has its own key rules, and it can filter the value again.
 - Value patterns for free text. These values become `[Filtered]`: an email address, a `Bearer` token, a JSON Web Token, a Mothtrap key (`mts_`, `mtp_`, `rbs_` or `rbp_`), a bcrypt or Argon2 hash, the password in `scheme://user:password@host`, and the value of `key=value` or `"key": "value"` with a sensitive key.
 - Keys and tokens with a fixed form become `[Filtered]` in free text: AWS access key ids, Stripe keys and webhook secrets, GitHub tokens, Slack tokens, OpenAI and Anthropic keys, Google API keys, the `base64:` key of Laravel, and a private key in PEM form.
 - `Basic` and base64 text becomes `Basic [Filtered]` when the text decodes to `user:password`. An email address with `%40` becomes `[Filtered]`.
-- The value of a name such as `password`, `secret`, `token` or `api_key`, or of a name in `scrub_fields`, becomes `[Filtered]` in `'password' => 'x'` and `<password>x</password>`. In `password: x`, the value must have 6 or more characters with a letter and a digit. For a token, it must have 16 or more. So `Invalid password: too short` stays.
+- The value of a name such as `password`, `secret`, `token` or `api_key`, or of a name in `scrub_fields`, becomes `[Filtered]` in `'password' => 'x'` and `<password>x</password>`. In `password: x`, the value must have 6 or more characters with a letter and a digit. For a token, it must have 16 or more. So `Invalid password: too short` stays. The rules of a form also stay, for example `'password' => 'required|min:8'`.
 - `card` and `salt` are normal words, so a key with this name keeps its value. The rule for card numbers applies to the value. If your app has secrets in these keys, add them to `scrub_fields`.
 - Command options. The value of an option with a sensitive name becomes `[Filtered]`, for example `--password=x`, `--token x` and `'--api-key' 'x'`. The SDK does not find a secret in an argument with no name, or in a short option such as `-px`.
 - The free text is the exception messages, `message.formatted`, `message.template`, `message.params`, the fingerprint, the breadcrumb messages, the tag values, the transaction, the request body, the query values, the headers, the cookies, `extra`, the contexts, `user.data`, the data of a breadcrumb and the source lines of the frames.
@@ -299,7 +349,7 @@ The scrubber has these rules in addition to the default PII rules of the server:
 - A frame has the function that holds its line. The throw frame has the function that threw. The oldest frame (the main script) has no function.
 - An app or a framework can turn a PHP warning into an `ErrorException`. Then the first frame is the place of the warning, and the frames of the error handler are not in the event.
 - A fatal error has one frame. With PHP 8.5 and later, it has the full stack, but not when the memory limit is the cause.
-- With `send_exception_properties`, the SDK reads the stored values of the public properties. It calls no method, no getter and no property hook. The scrubber applies to the values. An exception class with its own `__debugInfo()` has no such context.
+- With `send_exception_properties`, the SDK reads the stored values of the public properties. It calls no method, no getter and no property hook. The scrubber applies to the values. An exception class with its own `__debugInfo()` gives no properties.
 - PHP 8.4 puts the file of a closure into its name. The SDK makes that path relative to the project root, so a new deploy folder does not change the name.
 - The serializer stops at depth 5, at 1,024 characters for each string and at 100 keys for each array. An event is at most 1 MiB.
 - The serializer reads the data that an object already has in memory. It runs no code of the object, reads no iterator and starts no lazy object. So a log line or an event runs no query, and a generator or a cursor does not move. The next section shows the result for each type.

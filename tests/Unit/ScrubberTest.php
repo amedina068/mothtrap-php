@@ -80,6 +80,81 @@ final class ScrubberTest extends TestCase
         yield ['salt', false];
         yield ['statusCode', false];
         yield ['cacheKey', false];
+        // An acronym before a word is its own part.
+        yield ['DBPass', true];
+        yield ['DBPASS', true];
+        yield ['SMTPPass', true];
+        yield ['APIKey', true];
+        yield ['userOTPCode', true];
+        // Usual words that contain a word of the rules.
+        foreach (['author', 'Author', 'authors', 'author_id', 'authorId', 'co_author', 'book[author]', 'authored_by', 'authority',
+            'token_count', 'tokenCount', 'usage.token_count', 'usage[token_count]', 'session_minutes', 'sessionMinutes', 'session_lifetime',
+            'country_code', 'currency_code', 'postal_code', 'error_code', 'country[code]', 'currency.code', 'billing_country[code]', 'errors.code',
+            'boarding_pass', 'boardingPass', 'sort_key', 'sort[key]', 'cache.key'] as $key) {
+            yield [$key, false];
+        }
+        foreach (['authorization', 'Proxy-Authorization', 'authorisation', 'auth_token', 'auth', 'oauth', 'authorize_url', 'authenticated', 'author_token', 'author[password]',
+            'oauth_author', 'access_code', 'accessCode', 'security_code', 'verification_code', 'otp_code', 'session_id', 'session', 'token', 'tokens', 'auth_token_count',
+            'csrf_token_count', 'token_counter', 'token_count_secret', 'coupon[code]', 'sort_pass', 'api.key', 'boarding_password'] as $key) {
+            yield [$key, true];
+        }
+    }
+
+    public function test_the_parent_tells_if_a_code_or_a_key_is_a_usual_word(): void
+    {
+        self::assertSame([
+            'country' => ['code' => 'MX'],
+            'errors' => [['code' => 'E1']],
+            'sort' => ['key' => 'name'],
+            'coupon' => ['code' => '[Filtered]'],
+            'code' => '[Filtered]',
+        ], (new Scrubber())->scrubDeep([
+            'country' => ['code' => 'MX'],
+            'errors' => [['code' => 'E1']],
+            'sort' => ['key' => 'name'],
+            'coupon' => ['code' => 'SAVE'],
+            'code' => 'abc',
+        ]));
+        self::assertSame(['country' => ['code' => '[Filtered]']], (new Scrubber(['code']))->scrubDeep(['country' => ['code' => 'MX']]));
+    }
+
+    public function test_the_app_can_allow_a_key(): void
+    {
+        $scrubber = new Scrubber(allowed: ['code', 'Session-ID', 'auth_token', 'Authorization']);
+
+        foreach (['code', 'CODE', 'session_id', 'sessionId', 'authToken', 'auth-token'] as $key) {
+            self::assertFalse($scrubber->isSensitive($key), $key);
+        }
+        // It is an exact name, not a part of a name.
+        foreach (['session', 'my_auth_token', 'user[code]', 'access_code'] as $key) {
+            self::assertTrue($scrubber->isSensitive($key), $key);
+        }
+        self::assertSame(['session' => '[Filtered]', 'code' => 'MX'], $scrubber->scrubDeep(['session' => ['code' => 'x'], 'code' => 'MX']));
+        self::assertSame('code=MX&token=[Filtered]', $scrubber->scrubQueryString('code=MX&token=x'));
+        self::assertSame('{"code": "MX", "token": "[Filtered]"}', $scrubber->scrubDeep('{"code": "MX", "token": "x"}'));
+        self::assertSame("['auth_token' => 'x1', 'token' => '[Filtered]']", $scrubber->scrubText("['auth_token' => 'x1', 'token' => 'x']"));
+        self::assertSame('auth_token: 0a1b2c3d4e5f6a7b8c', $scrubber->scrubText('auth_token: 0a1b2c3d4e5f6a7b8c'));
+        self::assertSame('run --auth-token x --token [Filtered]', $scrubber->scrubText('run --auth-token x --token x'));
+    }
+
+    public function test_an_allowed_key_keeps_the_rules_for_the_values(): void
+    {
+        $scrubber = new Scrubber(allowed: ['token']);
+        $values = [
+            '4111 1111 1111 1111', 'Bearer abc.DEF-123_xyz', 'ghp_' . str_repeat('a1B2', 9),
+            "-----BEGIN PRIVATE KEY-----\nMIIEpAIBAAKCAQEA0a1b\n-----END PRIVATE KEY-----",
+        ];
+        foreach ($values as $value) {
+            self::assertStringContainsString('[Filtered]', $scrubber->scrubDeep(['token' => $value])['token']);
+        }
+        self::assertSame(['token' => 'redis://app:[Filtered]@cache'], $scrubber->scrubDeep(['token' => 'redis://app:s3cret@cache']));
+        self::assertSame(['token' => ['password' => '[Filtered]']], $scrubber->scrubDeep(['token' => ['password' => 'x']]));
+    }
+
+    public function test_scrub_fields_wins_over_scrub_allow(): void
+    {
+        self::assertTrue((new Scrubber(['tenant', 'code'], ['tenant', 'code', 'token']))->isSensitive('tenant'));
+        self::assertTrue((new Scrubber(['code'], ['code']))->isSensitive('code'));
     }
 
     #[DataProvider('keys')]
@@ -163,6 +238,7 @@ final class ScrubberTest extends TestCase
         yield 'password with a colon' => ['login with password: hunter2 failed', 'login with password: [Filtered] failed'];
         yield 'token with a colon' => ['X-Token: 0a1b2c3d4e5f6a7b8c', 'X-Token: [Filtered]'];
         yield 'php array' => ["['user' => 'ana', 'password' => 'hunter2']", "['user' => 'ana', 'password' => '[Filtered]']"];
+        yield 'php array that starts as a rule' => ["['password' => 'required1']", "['password' => '[Filtered]']"];
         yield 'xml element' => ['<user>ana</user><ns:password type="t">hunter2</ns:password>', '<user>ana</user><ns:password type="t">[Filtered]</ns:password>'];
         yield 'email in a query' => ['GET /me?to=ana%40example.com&page=2 failed', 'GET /me?to=[Filtered]&page=2 failed'];
         yield 'plain text' => ['Order 42 failed at step 3: timeout', 'Order 42 failed at step 3: timeout'];
@@ -199,6 +275,9 @@ final class ScrubberTest extends TestCase
         yield ['width=50%40 discount'];
         yield ['App\\Http\\Controllers\\PasswordController::store: line 42'];
         yield ['Column password: varchar(255)'];
+        yield ["['password' => 'required', 'new_password' => 'required|string|min:8|confirmed', 'token' => 'nullable']"];
+        yield ["['password' => 'hashed', 'secret' => 'encrypted']"];
+        yield ["['password' => 'required_with:email|between:8,64']"];
         yield ['Call to undefined method App\\Models\\User::tokens2()'];
     }
 

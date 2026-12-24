@@ -71,6 +71,12 @@ final class Serializer
     private const LIST_OUTPUT = ['all', 'toArray', 'toJson', 'jsonSerialize'];
 
     /**
+     * An exception of an HTTP client keeps its request and its answer in these
+     * properties. The extension xdebug adds xdebug_message, a trace in HTML.
+     */
+    private const HIDDEN_PROPERTIES = ['config', 'request', 'response', 'headers', 'xdebug_message'];
+
+    /**
      * The result of the reflection of each class, because a collection can
      * have many objects of one class.
      *
@@ -346,7 +352,8 @@ final class Serializer
     /**
      * The public properties that hold text, a number or a boolean. It runs no
      * code of the object: no method, no getter and no property hook. A class
-     * with its own __debugInfo() hides data, so it gives nothing.
+     * with its own __debugInfo() hides data, so it gives nothing. The names of
+     * HIDDEN_PROPERTIES never go out.
      *
      * @return array<string, bool|float|int|string>
      */
@@ -355,8 +362,8 @@ final class Serializer
         $facts = self::inspect($value);
         $out = [];
         foreach ($facts['private'] ? [] : get_mangled_object_vars($value) as $name => $item) {
-            // The extension xdebug adds xdebug_message, a trace in HTML.
-            if (is_scalar($item) && ! str_starts_with((string) $name, "\0") && ! isset($facts['hooked'][$name]) && $name !== 'xdebug_message') {
+            if (is_scalar($item) && ! str_starts_with((string) $name, "\0") && ! isset($facts['hooked'][$name])
+                && ! in_array(strtolower((string) $name), self::HIDDEN_PROPERTIES, true)) {
                 $out[self::cut((string) $name, 200)] = is_string($item) ? self::cut($item, self::MAX_STRING) : $item;
             }
             if (count($out) >= self::MAX_KEYS) {

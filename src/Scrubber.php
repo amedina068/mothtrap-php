@@ -17,6 +17,7 @@ namespace Mothtrap;
  * and P4). README.md, "Privacy defaults", lists them:
  *
  * - More key words: SDK_WORDS, PART_WORDS and KEY_WORDS.
+ * - Usual words that are not sensitive: NORMAL_WORDS and NORMAL_PARENTS.
  * - Value patterns for free text (VALUE_PATTERNS and the key=value rule).
  * - The values of command options with a sensitive name (CommandLine).
  * - Token-like parts of a URL path.
@@ -43,8 +44,17 @@ final class Scrubber
     /** The words of the SDK only. A key that contains one of them is sensitive. */
     public const SDK_WORDS = [
         'signature', 'jwt', 'bearer', 'sessid', 'dsn', 'passphrase', 'credential',
-        'encryption_key', 'license_key', 'recovery_code', 'contrase',
+        'encryption_key', 'license_key', 'recovery_code', 'access_code', 'security_code',
+        'verification_code', 'contrase',
     ];
+
+    /**
+     * Usual words that contain a word of the rules: "author", but not
+     * "authorize", and a number of tokens or of session minutes. The other
+     * parts of the key still obey the rules, for example "author_token".
+     */
+    private const NORMAL_WORDS = '~author(?!i[sz](?:e|at|ing))(?:s|ed|ing|ity|ship)?'
+        . '|(?:token|session)s?_?(?:count|limit|lifetime|minutes|seconds)(?=\]|$)~D';
 
     /**
      * Short words. They match only a whole part of the key. The parts are
@@ -56,14 +66,24 @@ final class Scrubber
     /**
      * Short words that match only the last part of the key, split as for
      * PART_WORDS. So "db_pass" matches, and "pass_rate" and "cvc_check" do not.
+     * "boarding_pass" does not match.
      */
-    public const LAST_PART_WORDS = ['pass', 'cvc'];
+    public const LAST_PART_WORDS = ['pass', 'dbpass', 'cvc'];
 
     /**
      * Very common words. They match only the whole key or its last part
      * after "." or "[". So "user[code]" matches and "status_code" does not.
      */
     public const KEY_WORDS = ['code', 'key', 'clave'];
+
+    /**
+     * With one of these words before it, a word of KEY_WORDS is not sensitive,
+     * for example "country[code]", "sort.key", and "code" inside "errors".
+     */
+    private const NORMAL_PARENTS = [
+        'code' => ['country', 'countries', 'currency', 'currencies', 'postal', 'zip', 'error', 'errors', 'status', 'exception'],
+        'key' => ['sort', 'cache'],
+    ];
 
     /**
      * The words of a password or a token. The names in KEY_WORDS and names
@@ -161,8 +181,20 @@ final class Scrubber
     private const KEY_VALUE_PATTERN = '~(?<![A-Za-z0-9_.\-\[\]])(["\']?)([A-Za-z_][A-Za-z0-9_.\-\[\]]*+)\1'
         . '(?:(\s*+[=:]\s*+)("(?:[^"\\\\]++|\\\\.)*+"|\'(?:[^\'\\\\]++|\\\\.)*+\')|(=)([^\s&,;\'"()<>{}\[\]]++))~';
 
+    /**
+     * The rules of a form and the casts of a model, for example
+     * 'password' => 'required|min:8'. The source lines of a frame have them.
+     */
+    private const FIELD_RULE = '(?:required|nullable|sometimes|bail|present|filled|string|confirmed|current_password|hashed|encrypted|integer|numeric|array|boolean'
+        . '|(?:min|max|size|digits|between|digits_between):[\d,]{1,12}|(?:required_(?:if|unless|with|without)|same|different|exists|unique):[a-z_.,]{1,64})';
+
+    private const FIELD_RULES = '~^' . self::FIELD_RULE . '(?:\|' . self::FIELD_RULE . ')*+$~D';
+
     /** @var list<string> */
-    private array $words;
+    private array $extraWords;
+
+    /** @var array<string, true> The names of scrub_allow, with no "-" and "_". */
+    private array $allowed;
 
     /** @var list<string> */
     private array $strongWords;
@@ -180,12 +212,18 @@ final class Scrubber
 
     /**
      * @param  list<string>  $extraWords  More words of the app.
+     * @param  list<string>  $allowed  The keys that the default key rules do not filter. The text rules still apply to their values.
      */
-    public function __construct(array $extraWords = [])
+    public function __construct(array $extraWords = [], array $allowed = [])
     {
-        $extraWords = array_map(self::normalizeKey(...), $extraWords);
-        $this->words = array_values(array_unique([...self::DEFAULT_WORDS, ...self::SDK_WORDS, ...$extraWords]));
-        $this->strongWords = array_values(array_filter(array_unique([...self::STRONG_WORDS, ...$extraWords]), static fn(string $word): bool => $word !== ''));
+        $this->extraWords = array_map(self::normalizeKey(...), $extraWords);
+        $this->allowed = array_fill_keys(array_map(self::exactName(...), $allowed), true);
+        $this->strongWords = array_values(array_filter(array_unique([...self::STRONG_WORDS, ...$this->extraWords]), static fn(string $word): bool => $word !== ''));
+    }
+
+    private static function exactName(string $key): string
+    {
+        return str_replace(['-', '_'], '', strtolower($key));
     }
 
     public static function normalizeKey(string $key): string
@@ -193,7 +231,22 @@ final class Scrubber
         return str_replace(['-', ' '], '_', strtolower($key));
     }
 
-    public function isSensitive(string $key): bool
+    /**
+     * @param  string  $parent  The key of the object that has this key.
+     */
+    public function isSensitive(string $key, string $parent = ''): bool
+    {
+        return $this->isSensitiveKey($key) && ($parent === '' || ! self::isNormalIn($parent, strtolower($key)) || $this->isExtra($key));
+    }
+
+    private static function isNormalIn(string $parent, string $key): bool
+    {
+        $words = self::NORMAL_PARENTS[$key] ?? null;
+        // The last word of the parent, for example "error" in "paymentError".
+        return $words !== null && preg_match('/[a-z]+$/', self::splitKey($parent), $match) === 1 && in_array($match[0], $words, true);
+    }
+
+    private function isSensitiveKey(string $key): bool
     {
         if (isset($this->sensitive[$key])) {
             return $this->sensitive[$key];
@@ -209,27 +262,58 @@ final class Scrubber
         return $sensitive;
     }
 
-    private function matchesRule(string $key): bool
+    /**
+     * The words of "dbPass", "DBPass" and "accessKey" are "db_pass", "db_pass"
+     * and "access_key".
+     */
+    private static function splitKey(string $key): string
+    {
+        return self::normalizeKey((string) preg_replace('/(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])/', '_', $key));
+    }
+
+    private function isExtra(string $key): bool
     {
         $normal = self::normalizeKey($key);
-        // The words of "dbPass" and "accessKey" are "db_pass" and "access_key".
-        $split = self::normalizeKey((string) preg_replace('/(?<=[a-z0-9])(?=[A-Z])/', '_', $key));
-        foreach ($this->words as $word) {
+        $split = self::splitKey($key);
+        foreach ($this->extraWords as $word) {
             if (str_contains($normal, $word) || str_contains($split, $word)) {
                 return true;
             }
         }
-        $parts = preg_split('/[_.\[\]]+/', $split, -1, PREG_SPLIT_NO_EMPTY);
-        $last = preg_split('/[.\[\]]+/', $normal, -1, PREG_SPLIT_NO_EMPTY);
-        if ($parts === false || $last === false) {
+
+        return false;
+    }
+
+    private function matchesRule(string $key): bool
+    {
+        if ($this->isExtra($key)) {
+            return true;
+        }
+        if (isset($this->allowed[self::exactName($key)])) {
+            return false;
+        }
+        $split = self::splitKey($key);
+        $normal = preg_replace(self::NORMAL_WORDS, '*', self::normalizeKey($key));
+        $split = preg_replace(self::NORMAL_WORDS, '*', $split);
+        $parts = preg_split('/[_.\[\]]+/', (string) $split, -1, PREG_SPLIT_NO_EMPTY);
+        $names = preg_split('/[.\[\]]+/', (string) $split, -1, PREG_SPLIT_NO_EMPTY);
+        if ($normal === null || $split === null || $parts === false || $names === false) {
             // PCRE stopped. The key can be sensitive.
             return true;
         }
-        if (array_intersect($parts, self::PART_WORDS) !== [] || ($parts !== [] && in_array(end($parts), self::LAST_PART_WORDS, true))) {
+        foreach ([...self::DEFAULT_WORDS, ...self::SDK_WORDS] as $word) {
+            if (str_contains($normal, $word) || str_contains($split, $word)) {
+                return true;
+            }
+        }
+        $last = (string) array_pop($parts);
+        if (array_intersect([...$parts, $last], self::PART_WORDS) !== []
+            || (in_array($last, self::LAST_PART_WORDS, true) && ! ($last === 'pass' && end($parts) === 'boarding'))) {
             return true;
         }
+        $name = (string) array_pop($names);
 
-        return $last !== [] && in_array(end($last), self::KEY_WORDS, true);
+        return in_array($name, self::KEY_WORDS, true) && ! self::isNormalIn((string) end($names), $name);
     }
 
     /**
@@ -325,8 +409,10 @@ final class Scrubber
      * Applies the key rules to the keys and the text rules to the strings,
      * at all depths. A string with JSON text, for example a JSON column of a
      * model, also gets the key rules on its keys.
+     *
+     * @param  string  $parent  The key that has this value.
      */
-    public function scrubDeep(mixed $value): mixed
+    public function scrubDeep(mixed $value, string $parent = ''): mixed
     {
         if (is_string($value)) {
             return $this->scrubText(self::isJsonLike($value) ? $this->filterJsonKeys($value) : $value);
@@ -335,7 +421,11 @@ final class Scrubber
             return $value;
         }
         foreach ($value as $key => $item) {
-            $value[$key] = is_string($key) && $this->isSensitive($key) ? self::FILTERED : $this->scrubDeep($item);
+            $value[$key] = match (true) {
+                is_string($key) && $this->isSensitive($key, $parent) => self::FILTERED,
+                is_string($item) || is_array($item) => $this->scrubDeep($item, is_string($key) ? $key : $parent),
+                default => $item,
+            };
         }
 
         return $value;
@@ -356,7 +446,7 @@ final class Scrubber
             $values[$key] = match (true) {
                 is_string($key) && $this->isSensitive($key) => self::FILTERED,
                 is_string($value) && in_array(strtolower((string) $key), $urls, true) => $this->scrubUrl($value),
-                default => $this->scrubDeep($value),
+                default => $this->scrubDeep($value, (string) $key),
             };
         }
 
@@ -514,7 +604,9 @@ final class Scrubber
             if (str_contains($text, $needle)) {
                 $text = preg_replace_callback(
                     $pattern,
-                    fn(array $match): string => $this->isStrong($match[3]) ? $match[1] . $match[3] . $match[4] . self::FILTERED . $match[7] : $match[0],
+                    fn(array $match): string => $this->isStrong($match[3]) && ($needle !== '=>' || preg_match(self::FIELD_RULES, $match[6]) !== 1)
+                        ? $match[1] . $match[3] . $match[4] . self::FILTERED . $match[7]
+                        : $match[0],
                     $text,
                 ) ?? self::NOT_SCRUBBED;
             }
@@ -525,7 +617,8 @@ final class Scrubber
 
         return preg_replace_callback(
             $this->colonPattern ??= $this->colonPattern(),
-            static fn(array $match): string => preg_match('/[0-9]/', $match[3]) === 1 && preg_match('/[A-Za-z]/', $match[3]) === 1
+            fn(array $match): string => preg_match('/[0-9]/', $match[3]) === 1 && preg_match('/[A-Za-z]/', $match[3]) === 1
+                && $this->isSensitive($match[1])
                 && (strlen($match[3]) >= 16 || ! str_ends_with(strtolower($match[1]), 'token'))
                 ? $match[1] . $match[2] . self::FILTERED
                 : $match[0],
@@ -542,10 +635,10 @@ final class Scrubber
 
     private function isStrong(string $name): bool
     {
-        $name = self::normalizeKey($name);
+        $normal = self::normalizeKey($name);
         foreach ($this->strongWords as $word) {
-            if (str_contains($name, $word)) {
-                return true;
+            if (str_contains($normal, $word)) {
+                return $this->isSensitive($name);
             }
         }
 
