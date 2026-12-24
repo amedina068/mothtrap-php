@@ -15,6 +15,7 @@ All notable changes to `mothtrap/mothtrap-php` (formerly `rustybar/rustybar-php`
 - The scrubber keeps `author`, `author_id`, `token_count`, `session_minutes`, `boarding_pass`, `country[code]`, `sort[key]` and similar names. An array and its JSON text have the same rules. The README section "Privacy defaults" has the full list.
 - The scrubber filters `DBPass`, `access_code`, `security_code`, `verification_code`, `passcode`, `pass_code`, `pass_word`, `pass_phrase`, `otpcode`, `cc_number`, `cvc_check` and `cvc_code`. It also filters names with no separator, for example `accesskey` and `cardnumber`, and names with a number at the end, for example `pin2`.
 - The SDK scrubs a long text before it cuts the text. Before, a cut in the middle of a secret hid the secret from the scrubber.
+- The scrubber removes the password of a URL with escaped slashes, for example `https:\/\/user:password@host` in JSON text.
 - The scrubber keeps the rules of a form in a source line, for example `'password' => 'required'`.
 - If a log message has one of these names with a value, its text changes, and Mothtrap can make a new issue one time.
 

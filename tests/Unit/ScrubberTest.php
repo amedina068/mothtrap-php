@@ -186,6 +186,56 @@ final class ScrubberTest extends TestCase
         }
     }
 
+    /**
+     * @return iterable<string, array{string, string}>
+     */
+    public static function escapedUrls(): iterable
+    {
+        yield 'escaped one time' => ['see https:\/\/bob:pw@host\/a', 'see https:\/\/bob:[Filtered]@host\/a'];
+        yield 'escaped two times' => ['https:\\\\\/\\\\\/bob:pw@host', 'https:\\\\\/\\\\\/bob:[Filtered]@host'];
+        yield 'in JSON' => ['{"a":"redis:\/\/:pw@host:6379","b":1}', '{"a":"redis:\/\/:[Filtered]@host:6379","b":1}'];
+        yield 'no password' => ['{"a":"https:\/\/host:8080\/x","b":"C:\\\\dir"}', '{"a":"https:\/\/host:8080\/x","b":"C:\\\\dir"}'];
+    }
+
+    #[DataProvider('escapedUrls')]
+    public function test_the_password_of_a_url_with_escaped_slashes_is_removed(string $text, string $expected): void
+    {
+        self::assertSame($expected, (new Scrubber())->scrubText($text));
+        self::assertSame(['x' => $expected], (new Scrubber())->scrubDeep(['x' => $text]));
+    }
+
+    public function test_the_password_of_a_url_in_nested_json_is_removed(): void
+    {
+        $json = (string) json_encode(['url' => 'https://bob:PRIVATE@host/a']);
+        foreach (range(1, 3) as $ignored) {
+            foreach ([new Scrubber(), new Scrubber(allowed: ['url', 'token'])] as $scrubber) {
+                self::assertStringNotContainsString('PRIVATE', (string) json_encode($scrubber->scrubDeep(['a' => $json])));
+                self::assertStringNotContainsString('PRIVATE', $scrubber->scrubBody($json));
+            }
+            $json = (string) json_encode(['url' => $json]);
+        }
+    }
+
+    public function test_the_rule_for_escaped_urls_is_linear(): void
+    {
+        $scrubber = new Scrubber();
+        foreach (['https:\/\/', 'a:\/\/b:', 'https:\/\/bob:pw@host ', ':' . str_repeat('\\', 400), '\\', 'a'] as $part) {
+            $times = [];
+            foreach ([250_000, 1_000_000] as $bytes) {
+                $text = 'x:\/\/b' . str_repeat($part, intdiv($bytes, strlen($part)));
+                $best = INF;
+                for ($i = 0; $i < 3; $i++) {
+                    $start = hrtime(true);
+                    $scrubber->scrubText($text);
+                    $best = min($best, (hrtime(true) - $start) / 1e9);
+                }
+                $times[] = $best;
+            }
+            // Four times the text costs about four times the time.
+            self::assertLessThan(10 * $times[0] + 0.01, $times[1], substr($part, 0, 20));
+        }
+    }
+
     public function test_the_app_can_allow_a_key(): void
     {
         $scrubber = new Scrubber(allowed: ['code', 'Session-ID', 'auth_token', 'Authorization']);

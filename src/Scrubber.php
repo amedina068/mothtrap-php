@@ -132,6 +132,8 @@ final class Scrubber
     public const VALUE_PATTERNS = [
         // The password in the user info of a URL: scheme://user:password@host.
         '~\b([a-z][a-z0-9+.\-]*://[^\s/:@]*):[^\s/@]+@~i' => '$1:' . self::FILTERED . '@',
+        // The same password when JSON escaped the slashes one or more times.
+        '~(?<=[a-z0-9+.\-])(:\\\\++/\\\\++/[^\s/:@"]*+):[^\s/@]++@~i' => '$1:' . self::FILTERED . '@',
         // A Mothtrap key: mts_ and mtp_, or rbs_ and rbp_ from before the rename.
         '~\b(?:mt|rb)[sp]_[0-9a-f]{32}\b~' => self::FILTERED,
         // A JSON Web Token: two base64url parts that start with {" and a signature.
@@ -175,7 +177,7 @@ final class Scrubber
      * A search for this text is much faster than the pattern.
      */
     private const VALUE_NEEDLES = [
-        '://', '_', 'eyJ', 'bearer', '$2', '$argon2', 'IA', 'k_', 'whsec_', 'gh', 'github_pat_',
+        '://', ':\\', '_', 'eyJ', 'bearer', '$2', '$argon2', 'IA', 'k_', 'whsec_', 'gh', 'github_pat_',
         'xox', 'xapp-', 'sk-', 'AIza', 'base64:', 'PRIVATE KEY',
     ];
 
