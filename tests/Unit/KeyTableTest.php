@@ -53,6 +53,22 @@ final class KeyTableTest extends TestCase
         self::assertSame([], array_values(array_filter(self::keys('sent'), $scrubber->isSensitive(...))));
     }
 
+    public function test_a_usual_word_next_to_a_secret_word_does_not_hide_it(): void
+    {
+        $scrubber = new Scrubber();
+        $sent = [];
+        foreach (['author', 'authors', 'authored', 'authoring', 'authority', 'authorship'] as $usual) {
+            foreach ([...Scrubber::DEFAULT_WORDS, ...Scrubber::SDK_WORDS, ...Scrubber::PART_WORDS, ...Scrubber::LAST_PART_WORDS] as $secret) {
+                foreach (['', '_', '-', '.'] as $separator) {
+                    $keys = [$usual . $separator . $secret, $usual . $separator . $secret . '2', strtoupper($usual) . $separator . $secret, $usual . $separator . ucfirst($secret), $secret . $separator . $usual];
+                    array_push($sent, ...array_filter($keys, static fn(string $key): bool => ! $scrubber->isSensitive($key)));
+                }
+            }
+        }
+
+        self::assertSame([], $sent);
+    }
+
     public function test_the_words_of_a_person_obey_their_options(): void
     {
         foreach (['user_name_option' => 'send_user_name', 'user_email_option' => 'send_user_email', 'user_ip_option' => 'send_user_ip'] as $group => $option) {

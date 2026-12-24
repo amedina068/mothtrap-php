@@ -10,8 +10,10 @@ use LogicException;
 use Mothtrap\Client;
 use Mothtrap\Options;
 use Mothtrap\Scope;
+use Mothtrap\Scrubber;
 use Mothtrap\Tests\Support\Schema;
 use Mothtrap\Transport\MemoryTransport;
+use Mothtrap\UserFields;
 use PDO;
 use PDOException;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -362,6 +364,82 @@ final class AppDataTest extends TestCase
                     self::assertFalse(str_contains($key . (is_string($value) ? $value : ''), 'éé') && str_contains($key . (is_string($value) ? $value : ''), 'PRI'), "{$key} with {$limit}");
                 });
             }
+        }
+    }
+
+    /**
+     * @return iterable<string, array{string, string}>
+     */
+    public static function textsWithALongSecret(): iterable
+    {
+        $long = str_repeat('iVBORw0KGgo', 1300);
+        yield 'JSON' => ['{"order":991,"signature":"' . $long . '","error":"x"}', '{"order":991,"signature":"[Filtered]'];
+        yield 'a pair' => ['Order 991 refused. signature=' . $long, 'Order 991 refused. signature=[Filtered]'];
+        yield 'a key in PEM form' => ["The key of tenant 7: -----BEGIN PRIVATE KEY-----\n" . $long, 'The key of tenant 7: [Filtered]'];
+    }
+
+    #[DataProvider('textsWithALongSecret')]
+    public function test_the_data_before_a_long_secret_stays(string $text, string $start): void
+    {
+        $client = $this->client();
+        $client->captureException(new RuntimeException($text), fields: ['extra' => ['a' => $text]]);
+        $event = $this->lastEvent($client);
+
+        self::assertStringStartsWith($start, $event['extra']['a'] ?? '');
+        self::assertStringStartsWith($start, $event['exceptions'][0]['message'] ?? '');
+        self::assertStringNotContainsString('iVBORw0KGgo', (string) json_encode([$event['extra'], $event['exceptions'][0]['message']]));
+    }
+
+    public function test_a_text_of_the_app_that_looks_like_the_mark_does_not_let_a_secret_out(): void
+    {
+        $start = 'Order 991 [Filtered ';
+        // The end of the address is after the part that the SDK reads.
+        $text = $start . str_repeat('a ', 1500) . 'https://bob:PRI' . 'VATE' . str_repeat('x', 100) . '@db.example.com/x';
+        $cut = (new Scrubber())->scrubStart($text, 1024);
+
+        self::assertStringStartsWith($start, $cut);
+        self::assertStringNotContainsString('VATE', $cut);
+    }
+
+    public function test_the_note_of_a_text_that_pcre_cannot_read_stays_after_a_cut(): void
+    {
+        $limit = (string) ini_get('pcre.backtrack_limit');
+        $jit = (string) ini_get('pcre.jit');
+        ini_set('pcre.jit', '0');
+        ini_set('pcre.backtrack_limit', '1');
+        try {
+            $text = (new Scrubber())->scrubStart(str_repeat('word a=b "x": y ', 1000), 1024);
+        } finally {
+            ini_set('pcre.jit', $jit);
+            ini_set('pcre.backtrack_limit', $limit);
+        }
+
+        self::assertSame(Scrubber::NOT_SCRUBBED, $text);
+    }
+
+    public function test_a_uuid_has_no_card_number(): void
+    {
+        $scrubber = new Scrubber();
+        // The digits of each UUID have a number that passes the check.
+        foreach (['a4111111-1111-4111-8111-1abcdefabcde', '4111111a-0000-4242-8242-424242424242'] as $id) {
+            self::assertSame(['id' => $id, 'text' => "Order 2026-12-24-{$id} failed"], $scrubber->scrubDeep(['id' => $id, 'text' => "Order 2026-12-24-{$id} failed"]));
+        }
+        $id = 'a4111111-1111-4111-8111-1abcdefabcde';
+        self::assertSame("[Filtered] {$id}-[Filtered] {$id}", $scrubber->scrubText("4111 1111 1111 1111 {$id}-4111111111111111 {$id}"));
+        self::assertSame('x[Filtered]', $scrubber->scrubText('x4111-1111-1111-1111'));
+    }
+
+    public function test_a_nested_name_stays_only_under_a_group_or_a_product(): void
+    {
+        $fields = ['profile' => ['name' => 'Ana'], 'emergency_contact' => ['name' => 'Ana', 'relation' => 'sister'], 'contacts' => [['name' => 'Ana', 'n' => 1]], 'team' => ['name' => 'Core', 'owner' => ['name' => 'Ana', 'id' => 5]],
+            'currentTeam' => ['name' => 'Core'], 'companies' => [['name' => 'Acme']], 'team_owner' => ['name' => 'Ana', 'id' => 5]];
+        $kept = ['profile' => [], 'emergency_contact' => ['relation' => 'sister'], 'contacts' => [['n' => 1]], 'team' => ['name' => 'Core', 'owner' => ['id' => 5]],
+            'currentTeam' => ['name' => 'Core'], 'companies' => [['name' => 'Acme']], 'team_owner' => ['id' => 5]];
+
+        self::assertSame($kept, (new UserFields(new Options(), new Scrubber()))->filterMoved($fields));
+        self::assertSame($fields, (new UserFields(new Options(['send_user_name' => true]), new Scrubber()))->filterMoved($fields));
+        foreach (['team', 'plan', 'company', 'organization', 'organisation', 'tenant', 'role', 'group', 'project', 'store', 'shop', 'teams', 'plans', 'companies', 'organizations', 'organisations', 'tenants', 'roles', 'groups', 'projects', 'stores', 'shops'] as $parent) {
+            self::assertSame([$parent => ['name' => 'x']], (new UserFields(new Options(), new Scrubber()))->filterMoved([$parent => ['name' => 'x']]), $parent);
         }
     }
 

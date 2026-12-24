@@ -63,9 +63,9 @@ final class Scrubber
      * Usual words that contain a word of the rules: "author", but not
      * "authorize" or "author_ization", and a number of tokens or of session
      * minutes. The other parts of the key still obey the rules, for example
-     * "author_token".
+     * "author_token", "authorssn" and "authorspin".
      */
-    private const NORMAL_WORDS = '~author(?![_\s-]?i[sz])(?:s|ed|ing|ity|ship)?'
+    private const NORMAL_WORDS = '~author(?![_\s-]?i[sz])(?:(?:s|ed|ing|ity|ship)(?:(?![a-z])|(?=(?:sig|otp|pin|sid|cvcs?|cc_?number|(?:db)?pass)\d*(?![a-z]))))?'
         . '|(?:token|session)s?_?(?:count|limit|lifetime|minutes|seconds)(?=\]|$)~D';
 
     /**
@@ -222,6 +222,8 @@ final class Scrubber
 
     private const FIELD_RULES = '~^' . self::FIELD_RULE . '(?:\|' . self::FIELD_RULE . ')*+$~D';
 
+    private const UUID_PATTERN = '~(?<![0-9a-z])([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})(?![0-9a-z])~i';
+
     /** @var list<string> */
     private array $extraWords;
 
@@ -347,8 +349,8 @@ final class Scrubber
 
     private function matchesWords(string $key, string $split): bool
     {
-        $normal = preg_replace(self::NORMAL_WORDS, '*', self::normalizeKey($key));
-        $split = preg_replace(self::NORMAL_WORDS, '*', $split);
+        $normal = preg_replace(self::NORMAL_WORDS, '_', self::normalizeKey($key));
+        $split = preg_replace(self::NORMAL_WORDS, '_', $split);
         $parts = preg_split('/[_.\[\]]+/', (string) $split, -1, PREG_SPLIT_NO_EMPTY);
         $names = preg_split('/[.\[\]]+/', (string) $split, -1, PREG_SPLIT_NO_EMPTY);
         if ($normal === null || $split === null || $parts === false || $names === false) {
@@ -486,9 +488,14 @@ final class Scrubber
             $start,
         ) ?? self::NOT_SCRUBBED;
         // The end can have a part of a secret, for example of an email address.
-        $size = strlen($start) - self::CUT_MARGIN;
+        $size = max(0, strlen($start) - self::CUT_MARGIN);
+        // But the text up to the last [Filtered] has no open secret.
+        foreach ([self::FILTERED, self::NOT_SCRUBBED] as $mark) {
+            $last = strrpos($start, $mark);
+            $size = $last === false ? $size : max($size, $last + strlen($mark));
+        }
 
-        return function_exists('mb_strcut') ? mb_strcut($start, 0, max(0, $size), 'UTF-8') : substr($start, 0, max(0, $size));
+        return function_exists('mb_strcut') ? mb_strcut($start, 0, $size, 'UTF-8') : substr($start, 0, $size);
     }
 
     /**
@@ -898,16 +905,27 @@ final class Scrubber
         if (strlen($text) < 13 || strpbrk($text, '0123456789') === false) {
             return $text;
         }
+        // In about 1 of 500 UUIDs, some digits pass the check of a card number.
+        $parts = preg_split(self::UUID_PATTERN, $text, -1, PREG_SPLIT_DELIM_CAPTURE);
+        if ($parts === false) {
+            return self::NOT_SCRUBBED;
+        }
+        foreach ($parts as $index => $part) {
+            // Each second part is a UUID.
+            if ($index % 2 === 0) {
+                $parts[$index] = preg_replace_callback(
+                    '/\d(?:[ -]?\d){12,18}/',
+                    static function (array $match): string {
+                        $digits = str_replace([' ', '-'], '', $match[0]);
 
-        return preg_replace_callback(
-            '/\d(?:[ -]?\d){12,18}/',
-            static function (array $match): string {
-                $digits = str_replace([' ', '-'], '', $match[0]);
+                        return self::luhn($digits) ? self::FILTERED : $match[0];
+                    },
+                    $part,
+                ) ?? self::NOT_SCRUBBED;
+            }
+        }
 
-                return self::luhn($digits) ? self::FILTERED : $match[0];
-            },
-            $text,
-        ) ?? self::NOT_SCRUBBED;
+        return implode('', $parts);
     }
 
     private static function luhn(string $digits): bool

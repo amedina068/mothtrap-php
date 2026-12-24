@@ -80,10 +80,13 @@ final class Options implements \JsonSerializable
     /** @var list<class-string> */
     public readonly array $ignoreExceptions;
 
+    /** @internal */
     public readonly Patterns $ignoreMessages;
 
+    /** @internal */
     public readonly Patterns $ignoreTransactions;
 
+    /** @internal */
     public readonly Patterns $ignoreLoggers;
 
     public readonly ?Level $minLevel;

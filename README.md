@@ -334,7 +334,7 @@ The SDK sends little personal data by default:
 | Field of the user | Rule |
 |---|---|
 | `email`, `work_email`, `correo` and similar names | They need `send_user_email`. |
-| `name`, `username`, `first_name`, `last_name`, `full_name`, `nickname`, `apellidos` and similar names | They need `send_user_name`. |
+| `name`, `username`, `first_name`, `last_name`, `full_name`, `nickname`, `apellidos` and similar names | They need `send_user_name`, at each level. A nested `name` stays under `team`, `plan`, `company`, `organization`, `organisation`, `tenant`, `role`, `group`, `project`, `store`, `shop` and their plural forms. |
 | A name with the word `ip`, `ips`, `ipv4`, `ipv6`, `ip_address` or `remote_addr`, for example `last_login_ip` | It needs `send_user_ip`. |
 | `phone`, `mobile`, `address`, `street`, `birthday`, `birth_date`, `dob`, `telefono` and similar names | The value becomes `[Filtered]`, unless `scrub_allow` has the name. |
 

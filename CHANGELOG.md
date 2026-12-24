@@ -7,7 +7,7 @@ All notable changes to `mothtrap/mothtrap-php` (formerly `rustybar/rustybar-php`
 ### Changed
 
 - The context `exception` has the code of an exception, when it is not 0, and the SQLSTATE of a database error. If the app sets a context with this name, the values of the app win.
-- A field of the user that the protocol does not know goes to `user.data`. Before, it disappeared. The names of a person, for example `first_name`, need `send_user_name`. An IP address, for example `last_login_ip`, needs `send_user_ip`. A phone number, an address and a birth date become `[Filtered]`, unless `scrub_allow` has the name. The rules know English and Spanish names. The key rules of the scrubber apply to these fields also with `scrub` set to `false`.
+- A field of the user that the protocol does not know goes to `user.data`. Before, it disappeared. The names of a person, for example `first_name` and `profile.name`, need `send_user_name`. An IP address, for example `last_login_ip`, needs `send_user_ip`. A phone number, an address and a birth date become `[Filtered]`, unless `scrub_allow` has the name. The rules know English and Spanish names. The key rules of the scrubber apply to these fields also with `scrub` set to `false`.
 - In the `data` that the app gives in the user, `email`, `name`, `username` and the IP address need the options `send_user_email`, `send_user_name` and `send_user_ip`. Before, only the same fields of `user` did.
 - `send_exception_properties` never sends a property with the word `config`, `request`, `response`, `headers` or `body` in its name, for example `responseBody`. `request_id` and `responseStatus` stay.
 - `ignore_exceptions` also applies to the exception that `captureEvent()` gets as its second argument.
@@ -16,6 +16,7 @@ All notable changes to `mothtrap/mothtrap-php` (formerly `rustybar/rustybar-php`
 - The scrubber filters `DBPass`, `access_code`, `security_code`, `verification_code`, `passcode`, `pass_code`, `pass_word`, `pass_phrase`, `otpcode`, `cc_number`, `cvc_check` and `cvc_code`. It also filters names with no separator, for example `accesskey` and `cardnumber`, and names with a number at the end, for example `pin2`.
 - The SDK scrubs a long text before it cuts the text. Before, a cut in the middle of a secret hid the secret from the scrubber.
 - The scrubber removes the password of a URL with escaped slashes, for example `https:\/\/user:password@host` in JSON text.
+- The scrubber keeps a UUID. Before, about 1 of 500 UUIDs had digits that pass the check of a card number, and these digits became `[Filtered]`.
 - The scrubber keeps the rules of a form in a source line, for example `'password' => 'required'`.
 - If a log message has one of these names with a value, its text changes, and Mothtrap can make a new issue one time.
 
