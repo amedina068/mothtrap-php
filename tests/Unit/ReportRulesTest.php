@@ -13,9 +13,12 @@ use Mothtrap\Level;
 use Mothtrap\Options;
 use Mothtrap\Scope;
 use Mothtrap\Tests\Support\FakeHttpClient;
+use Mothtrap\Tests\Support\TestClock;
+use Mothtrap\Time;
 use Mothtrap\Transport\MemoryStateStore;
 use Mothtrap\Transport\MemoryTransport;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 
@@ -32,6 +35,7 @@ final class ReportRulesTest extends TestCase
 
     protected function tearDown(): void
     {
+        Time::useClock(null);
         putenv('MOTHTRAP_ENABLED');
         putenv('MOTHTRAP_DEBUG');
     }
@@ -66,6 +70,7 @@ final class ReportRulesTest extends TestCase
         yield 'one text and no list' => ['gone, away', 'gone, away', true];
         yield 'the sign * is only a sign' => [['a*c'], 'abc', false];
         yield 'a path is a text' => [['/var/www/app/cache'], 'cannot write /var/www/app/cache/x', true];
+        yield 'the modifier n of PHP 8.2' => [['/^(gone)/n'], 'gone away', true];
         yield 'the second pattern' => [['x1', 'gone'], 'gone', true];
     }
 
@@ -79,6 +84,15 @@ final class ReportRulesTest extends TestCase
         self::assertSame($ignored, $client->captureEvent(['message' => ['formatted' => $message]]) === null);
         self::assertSame($ignored, $client->captureEvent(['exceptions' => [['type' => 'E', 'message' => $message]]]) === null);
         self::assertSame([], $this->logged);
+    }
+
+    public function test_ignore_messages_reads_the_template_of_an_event(): void
+    {
+        $client = $this->client(['ignore_messages' => ['{id}']]);
+
+        self::assertNull($client->captureMessage('Order {id} failed', 'error', ['id' => 7]));
+        self::assertNull($client->captureEvent(['message' => ['template' => 'Order {id} failed', 'formatted' => 'Order 7 failed']]));
+        self::assertNotNull($client->captureEvent(['message' => ['formatted' => 'Order 7 failed']]));
     }
 
     public function test_ignore_messages_reads_the_template_and_the_text_with_the_values(): void
@@ -195,6 +209,7 @@ final class ReportRulesTest extends TestCase
     {
         yield 'an expression that PHP cannot read' => ['ignore_messages', ['/(/', 'gone']];
         yield 'a modifier of another language' => ['ignore_messages', ['/x/g', 'gone']];
+        yield 'a modifier in upper case' => ['ignore_messages', ['/^timeout/I', 'gone']];
         yield 'an empty text' => ['ignore_messages', ['', 'gone']];
         yield 'a space' => ['ignore_messages', ['  ', 'gone']];
         yield 'an object' => ['ignore_messages', [new ArrayObject(), 'gone']];
@@ -266,7 +281,34 @@ final class ReportRulesTest extends TestCase
     public static function causes(): iterable
     {
         $message = static fn(Client $client): ?string => $client->captureMessage('secret text', 'info', fields: ['logger' => 'app', 'transaction' => 'GET /']);
-        yield 'enabled' => [['enabled' => false], $message, 'enabled'];
+        yield 'enabled' => [['enabled' => false], $message, 'the option enabled is false'];
+        yield 'enabled, for an exception' => [['enabled' => false], static function (Client $client): void {
+            $error = new RuntimeException('secret text');
+            $client->captureException($error);
+            $client->captureException($error);
+        }, 'the option enabled is false'];
+        yield 'no url' => [['transport' => null, 'url' => null, 'key' => 'mts_0123456789abcdef0123456789abcdef'], $message, 'the option url or the option key is empty'];
+        yield 'a bad url' => [['transport' => null, 'url' => 'http://errors.example.com', 'key' => 'mts_0123456789abcdef0123456789abcdef'], $message, 'the option url is not valid'];
+        yield 'a bad key' => [['transport' => null, 'url' => 'https://errors.example.com', 'key' => "mts_ab cd"], $message, 'the option key is not valid'];
+        yield 'before_send that throws' => [['before_send' => static fn(): never => throw new LogicException('x')], $message, 'before_send threw an exception'];
+        yield 'the size' => [[], static fn(Client $client): ?string => $client->captureEvent(['message' => ['formatted' => str_repeat('secret ', 200_000)]]), 'larger than 1 MiB'];
+        yield 'a processor that changes the transaction' => [['ignore_transactions' => ['late']], static function (Client $client) use ($message): void {
+            $client->addEventProcessor(static fn(array $event): array => ['transaction' => 'late'] + $event);
+            $message($client);
+        }, 'ignore_transactions'];
+        yield 'a capture inside a processor' => [[], static function (Client $client) use ($message): void {
+            $client->addEventProcessor(static function (array $event) use ($client, $message): array {
+                $message($client);
+
+                return $event;
+            });
+            $message($client);
+        }, 'a capture inside before_send'];
+        yield 'an error in the SDK' => [[], static function (Client $client) use ($message): void {
+            $client->addEventProcessor(static fn(): string => 'no array');
+            $message($client);
+        }, 'an error in the SDK'];
+        yield 'an integration' => [['ignore_loggers' => ['stack']], static fn(Client $client): bool => $client->ignoresLogger('stack'), 'ignore_loggers'];
         yield 'min_level' => [['min_level' => 'error', 'ignore_messages' => ['secret']], $message, 'min_level'];
         yield 'ignore_messages' => [['ignore_messages' => ['secret'], 'sample_rate' => 0], $message, 'ignore_messages'];
         yield 'ignore_transactions' => [['ignore_transactions' => ['*']], $message, 'ignore_transactions'];
@@ -327,7 +369,91 @@ final class ReportRulesTest extends TestCase
         self::assertNull($client->captureMessage('in the pause'));
         self::assertCount(4, $causes());
         self::assertStringContainsString('cannot_store', $causes()[1]);
-        self::assertStringContainsString('outage pause', $causes()[3]);
+        self::assertMatchesRegularExpression('/Cause: an outage pause, .*cannot_store.*, until \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC\.$/', $causes()[3]);
+    }
+
+    /**
+     * @return iterable<string, array{HttpResponse, string}>
+     */
+    public static function refusals(): iterable
+    {
+        yield 'the key is off' => [FakeHttpClient::error(403, 'key_disabled'), 'the server refused the key, the server answered key_disabled'];
+        yield 'a limit' => [new HttpResponse(429, ['retry-after' => '60'], '{"error":{"code":"rate_limited","message":"x"}}'), 'a rate limit, the server set it for this key'];
+    }
+
+    #[DataProvider('refusals')]
+    public function test_debug_tells_the_cause_and_the_end_of_a_refusal(HttpResponse $answer, string $cause): void
+    {
+        $http = new FakeHttpClient();
+        $client = $this->client([
+            'debug' => true, 'transport' => null, 'http_client' => $http, 'state_store' => new MemoryStateStore(),
+            'url' => 'https://errors.example.com', 'key' => 'mts_0123456789abcdef0123456789abcdef',
+        ]);
+        $http->queue($answer);
+        $client->captureMessage('a');
+        $client->flush();
+        $this->logged = [];
+
+        self::assertNull($client->captureMessage('b'));
+        $lines = array_values((array) preg_grep('/did not go out/', $this->logged));
+        self::assertCount(1, $lines);
+        self::assertStringContainsString($cause, $lines[0]);
+        self::assertMatchesRegularExpression('/, until \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC\.$/', $lines[0]);
+    }
+
+    #[TestWith([30.0, '/an outage pause, .*cannot_store, until .* UTC\.$/'])]
+    #[TestWith([90.0, '/an outage pause started after its capture\.$/'])]
+    public function test_debug_tells_why_an_event_from_before_a_pause_does_not_go_out(float $seconds, string $cause): void
+    {
+        $clock = TestClock::start();
+        $http = new FakeHttpClient();
+        $options = [
+            'debug' => true, 'transport' => null, 'http_client' => $http, 'state_store' => new MemoryStateStore(),
+            'url' => 'https://errors.example.com', 'key' => 'mts_0123456789abcdef0123456789abcdef',
+        ];
+        $waiting = $this->client($options);
+        $waiting->captureMessage('a');
+        $clock->forward(1);
+        $other = $this->client($options);
+        $other->captureMessage('b');
+        $http->queue(FakeHttpClient::error(503, 'cannot_store'));
+        $other->flush();
+        $this->logged = [];
+        $clock->forward($seconds);
+        $waiting->flush();
+
+        $lines = array_values((array) preg_grep('/did not go out/', $this->logged));
+        self::assertCount(1, $lines);
+        self::assertMatchesRegularExpression($cause, $lines[0]);
+    }
+
+    #[DataProvider('refusals')]
+    public function test_debug_tells_why_the_second_request_of_a_send_did_not_start(HttpResponse $answer, string $cause): void
+    {
+        $http = new FakeHttpClient();
+        $client = $this->client([
+            'debug' => true, 'transport' => null, 'http_client' => $http, 'state_store' => new MemoryStateStore(),
+            'url' => 'https://errors.example.com', 'key' => 'mts_0123456789abcdef0123456789abcdef',
+        ]);
+        for ($i = 0; $i < 120; $i++) {
+            $client->captureMessage('a');
+        }
+        $http->queue($answer);
+        $client->flush();
+
+        $lines = (array) preg_grep('/did not go out/', $this->logged);
+        self::assertCount(1, $http->requests);
+        self::assertCount(120, $lines);
+        self::assertNotEmpty(preg_grep('/' . preg_quote($cause, '/') . ', until .* UTC\.$/', $lines));
+    }
+
+    public function test_an_integration_gives_the_real_cause_of_a_client_that_is_off(): void
+    {
+        $client = $this->client(['enabled' => false, 'debug' => true])->setOffCause('the config is not valid');
+        $client->captureMessage('x');
+        $client->explainOff();
+
+        self::assertSame(array_fill(0, 2, '[mothtrap] An event did not go out. Cause: the config is not valid.'), $this->logged);
     }
 
     public function test_a_second_capture_of_an_exception_is_no_lost_event(): void

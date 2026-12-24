@@ -137,6 +137,9 @@ final class Scope
         return $this;
     }
 
+    /**
+     * The level that setLevel() set, or null.
+     */
     public function getLevel(): ?Level
     {
         return $this->level;

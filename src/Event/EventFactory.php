@@ -144,6 +144,8 @@ final class EventFactory
     /**
      * The template with the values of its placeholders.
      *
+     * @internal
+     *
      * @param  array<array-key, mixed>  $params
      */
     public function formatted(string $template, array $params): string

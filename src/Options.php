@@ -26,7 +26,11 @@ final class Options implements \JsonSerializable
         'Referer', 'User-Agent', 'X-Request-Id', 'X-Forwarded-For',
     ];
 
-    /** The names of all the options. */
+    /**
+     * The names of all the options.
+     *
+     * @internal
+     */
     public const NAMES = [
         'url', 'key', 'enabled', 'environment', 'release', 'dist', 'server_name', 'sample_rate',
         'before_send', 'before_breadcrumb', 'ignore_exceptions', 'ignore_messages', 'ignore_transactions',
@@ -180,6 +184,8 @@ final class Options implements \JsonSerializable
     /**
      * The values that the options cannot use. Each one costs one log line,
      * and the other options stay in effect.
+     *
+     * @internal
      *
      * @var list<string>
      */

@@ -30,6 +30,11 @@ final class Client
 {
     public const MAX_EVENT_BYTES = 1024 * 1024;
 
+    /** Each group of data that the SDK adds has this many bytes or fewer, so the buffer keeps its room for events. */
+    private const MAX_ADDED_BYTES = 128 * 1024;
+
+    private const REMOVED = 'The SDK removed this data because it was too large.';
+
     public const WORKER_MAX_ITEMS = 50;
 
     public const WORKER_MAX_BYTES = 1024 * 1024;
@@ -96,6 +101,17 @@ final class Client
      * to the SDK.
      */
     private bool $sending = false;
+
+    /**
+     * The places of the data that the SDK adds to the current event, in groups.
+     * This data goes away first when the event is too large.
+     *
+     * @var list<list<non-empty-list<string>>>
+     */
+    private array $added = [];
+
+    /** Why the SDK is off, for the option debug. */
+    private string $offCause = 'the option enabled is false';
 
     /** True while the SDK writes a debug line. A logger can capture again. */
     private bool $explaining = false;
@@ -189,6 +205,8 @@ final class Client
      * its event processor changes the transaction. The function gets the
      * transaction of the event, or else of the scope.
      *
+     * @internal
+     *
      * @param  callable(string|null, Throwable|null): (string|null)  $resolver
      */
     public function resolveTransactionUsing(callable $resolver): void
@@ -199,6 +217,8 @@ final class Client
     /**
      * Says if the option ignore_loggers has this name. An integration calls it
      * for a second name of the same logger.
+     *
+     * @internal
      */
     public function ignoresLogger(string $name): bool
     {
@@ -213,6 +233,8 @@ final class Client
     /**
      * With the option debug, writes why one event did not go out. The line
      * has no data of the event.
+     *
+     * @internal
      */
     public function explainDrop(string $cause): void
     {
@@ -225,6 +247,59 @@ final class Client
         } finally {
             $this->explaining = false;
         }
+    }
+
+    /**
+     * Keeps the real cause when an integration makes a client that is off, for
+     * example because its config is not valid.
+     *
+     * @internal
+     */
+    public function setOffCause(string $cause): self
+    {
+        $this->offCause = $cause;
+
+        return $this;
+    }
+
+    /**
+     * With the option debug, writes why the SDK is off. An integration that
+     * makes no event while the SDK is off calls it.
+     *
+     * @internal
+     */
+    public function explainOff(): void
+    {
+        $this->explainDrop($this->offCause);
+    }
+
+    /**
+     * Names data that an integration adds to the current event. An event
+     * processor calls it. When the event is too large, the SDK removes this
+     * data before it removes data of the app.
+     *
+     * @internal
+     *
+     * @param  non-empty-list<string>  ...$places  The keys to each value, for example ['contexts', 'laravel'].
+     */
+    public function removeFirst(array ...$places): void
+    {
+        $this->added[] = array_values($places);
+    }
+
+    /**
+     * The cause and the end of the current pause, refusal or limit.
+     */
+    private function waitCause(): ?string
+    {
+        $wait = $this->state->waitFor('event');
+
+        return $wait === null ? null : sprintf(
+            '%s, %s, until %s UTC',
+            ['refusal' => 'the server refused the key', 'rate limit' => 'a rate limit'][$wait['kind']] ?? 'an ' . $wait['kind'],
+            $wait['cause'],
+            gmdate('Y-m-d H:i:s', (int) ceil($wait['until'])),
+        );
     }
 
     public function getScope(): Scope
@@ -342,12 +417,10 @@ final class Client
     public function captureException(Throwable $throwable, array $mechanism = [], ?Level $level = null, array $fields = []): ?string
     {
         try {
-            if (! $this->options->enabled) {
-                $this->explainDrop('the option enabled is false');
-
+            if (isset($this->captured[$throwable])) {
                 return null;
             }
-            if (isset($this->captured[$throwable])) {
+            if (! $this->options->enabled && ! $this->options->debug) {
                 return null;
             }
             $this->captured[$throwable] = true;
@@ -451,7 +524,7 @@ final class Client
     {
         $this->forgetParentProcess();
         if (! $this->isEnabled()) {
-            $this->explainDrop($this->options->enabled ? 'the SDK has no valid URL or no valid key' : 'the option enabled is false');
+            $this->explainDrop($this->offCause);
 
             return false;
         }
@@ -481,7 +554,7 @@ final class Client
             $this->state->countDropped('event');
             $this->losses->dropped('event');
             if ($this->options->debug) {
-                $this->explainDrop($this->state->waitFor('event')['kind'] ?? 'an outage pause');
+                $this->explainDrop($this->waitCause() ?? 'a pause or a limit');
             }
 
             return false;
@@ -665,8 +738,9 @@ final class Client
                 }
             }
         }
+        $wait = $this->waitCause() ?? 'a pause or a limit started before its send';
         foreach ($items as $item) {
-            $cause = array_key_exists($item['id'], $causes) ? $causes[$item['id']] : 'a pause or a limit started before its send';
+            $cause = array_key_exists($item['id'], $causes) ? $causes[$item['id']] : $wait;
             if ($cause !== null) {
                 $this->explainDrop($cause);
             }
@@ -683,11 +757,12 @@ final class Client
     private function withoutOldItems(): array
     {
         $pause = $this->state->lastPauseStart();
+        $cause = $this->options->debug ? $this->waitCause() : null;
         $items = [];
         foreach ($this->buffer as $index => $item) {
             if ($this->bufferTimes[$index] < $pause) {
                 $this->state->countDropped($item['type']);
-                $this->explainDrop('an outage pause started after its capture');
+                $this->explainDrop($cause ?? 'an outage pause started after its capture');
             } else {
                 $items[] = $item;
             }
@@ -901,6 +976,7 @@ final class Client
     private function prepare(array $event, ?Throwable $hint): ?array
     {
         $scope = $this->getScope();
+        $this->added = [];
         $scrubbed = [];
         if ($this->options->scrub) {
             $scope->scrubBreadcrumbs($this->scrubBreadcrumb(...));
@@ -1022,8 +1098,8 @@ final class Client
 
     /**
      * Keeps the user fields that the options allow (PROTOCOL.md, section 10,
-     * "user"). A field that the protocol does not know goes to user.data. The
-     * options of the email, the name and the IP address also apply there.
+     * "user"). A field that the protocol does not know goes to user.data, with
+     * the rules of UserFields.
      *
      * @param  array<mixed>  $event
      * @return array<mixed>
@@ -1054,27 +1130,20 @@ final class Client
         if ($this->options->sendUserIp && is_string($user['ip_address'] ?? null)) {
             $out['ip_address'] = Serializer::cut($user['ip_address'], 45);
         }
-        // The app can give any number of fields, and user.data keeps the first
-        // ones. infer_ip is a field of the protocol for browsers.
-        $data = is_array($user['data'] ?? null) ? $user['data'] : [];
-        $other = array_diff_key($user, $out, ['infer_ip' => 1], is_array($user['data'] ?? null) ? ['data' => 1] : []);
-        foreach ([$data, $other] as $fields) {
-            foreach ($fields as $name => $value) {
-                $option = match (str_replace(['_', '-'], '', strtolower((string) $name))) {
-                    'email' => $this->options->sendUserEmail ? null : 'send_user_email',
-                    'name', 'username' => $this->options->sendUserName ? null : 'send_user_name',
-                    'ip', 'ipaddress' => $this->options->sendUserIp ? null : 'send_user_ip',
-                    default => null,
-                };
-                if ($option !== null) {
-                    unset($data[$name], $other[$name]);
-                    if ($this->options->debug && $value !== null) {
-                        $this->logger->error("The SDK removed a field of the user, because the option {$option} is false.");
-                    }
-                }
-            }
+        // infer_ip is a field of the protocol for browsers.
+        $fields = new UserFields($this->options, $this->scrubber);
+        $own = is_array($user['data'] ?? null) ? $user['data'] : null;
+        $data = $own === null ? [] : $fields->filterOwn($own);
+        $moved = array_diff_key($user, $out, ['infer_ip' => 1], $own === null ? [] : ['data' => 1]);
+        if ($moved !== []) {
+            $moved = array_diff_key($fields->filterMoved($moved), $data);
+            $this->added[] = array_map(static fn(int|string $name): array => ['user', 'data', (string) $name], array_keys($moved));
+            // The budget of user.data keeps the first fields.
+            $data += $moved;
         }
-        $data += array_filter($other, static fn(mixed $value): bool => $value !== null);
+        foreach ($this->options->debug ? $fields->explain() : [] as $line) {
+            $this->logger->error($line);
+        }
         if ($data !== []) {
             $out['data'] = $data;
         }
@@ -1298,7 +1367,7 @@ final class Client
 
     /**
      * Makes sure that the JSON of the event is 1 MiB or less. It removes the
-     * least useful data first.
+     * data that the SDK added, and then the least useful data of the app.
      *
      * @param  array<mixed>  $event
      * @return array<mixed>|null
@@ -1334,7 +1403,20 @@ final class Client
                 return $frame;
             }),
         ];
-        if ($this->measure($event) <= self::MAX_EVENT_BYTES) {
+        $bytes = $this->measure($event);
+        // First the large groups, and then the small ones if that is not enough.
+        foreach ([self::MAX_ADDED_BYTES => self::MAX_ADDED_BYTES, 0 => self::MAX_EVENT_BYTES] as $groupBytes => $enough) {
+            foreach ($bytes > $enough ? $this->added : [] as $places) {
+                $smaller = self::withoutPlaces($event, $places);
+                $left = $this->measure($smaller);
+                if ($bytes - $left > $groupBytes) {
+                    $event = $smaller;
+                    $bytes = $left;
+                }
+            }
+        }
+        $this->eventBytes = $bytes;
+        if ($bytes <= self::MAX_EVENT_BYTES) {
             return $event;
         }
         foreach ($steps as $step) {
@@ -1347,6 +1429,49 @@ final class Client
         $this->explainDrop('the event is larger than 1 MiB');
 
         return null;
+    }
+
+    /**
+     * Puts a note in each place.
+     *
+     * @param  array<mixed>  $event
+     * @param  list<non-empty-list<string>>  $places
+     * @return array<mixed>
+     */
+    private static function withoutPlaces(array $event, array $places): array
+    {
+        foreach ($places as $place) {
+            // A context must be an object.
+            $isContext = $place[0] === 'contexts' && count($place) === 2;
+            $event = self::replaceAt($event, $place, $isContext ? ['_mothtrap' => self::REMOVED] : self::REMOVED);
+        }
+
+        return $event;
+    }
+
+    /**
+     * Puts the value in the place of the old one, when the place exists.
+     *
+     * @param  array<mixed>  $data
+     * @param  non-empty-list<string>  $place
+     * @return array<mixed>
+     */
+    private static function replaceAt(array $data, array $place, mixed $value): array
+    {
+        $key = $place[0];
+        $inner = array_slice($place, 1);
+        if (! array_key_exists($key, $data)) {
+            return $data;
+        }
+        if ($inner === []) {
+            $data[$key] = $value;
+        } elseif (is_array($data[$key]) || is_object($data[$key])) {
+            $changed = self::replaceAt((array) $data[$key], $inner, $value);
+            // objectShapes() makes an object of a list.
+            $data[$key] = is_array($data[$key]) ? $changed : (object) $changed;
+        }
+
+        return $data;
     }
 
     /**
@@ -1398,11 +1523,14 @@ final class Client
     private function makeTransport(): TransportInterface
     {
         if ($this->options->transport !== null) {
+            $this->offCause = $this->options->enabled ? 'the option transport is a NullTransport' : $this->offCause;
+
             return $this->options->transport;
         }
         if (! $this->options->enabled) {
             return new NullTransport();
         }
+        $this->offCause = 'the option url or the option key is empty';
         if ($this->options->url === null || $this->options->key === null) {
             $this->logger->setup('The SDK has no URL or no key, so it sends nothing. Set MOTHTRAP_URL and MOTHTRAP_KEY.');
 
@@ -1410,12 +1538,14 @@ final class Client
         }
         $problem = Options::urlProblem($this->options->url);
         if ($problem !== null) {
+            $this->offCause = 'the option url is not valid';
             $this->logger->setup($problem . ' The SDK is off.');
 
             return new NullTransport();
         }
         $problem = $this->options->keyProblem();
         if ($problem !== null) {
+            $this->offCause = 'the option key is not valid';
             $this->logger->setup($problem . ' The SDK is off.');
 
             return new NullTransport();

@@ -72,7 +72,13 @@ final class ScrubberTest extends TestCase
         yield ['compass', false];
         yield ['passenger', false];
         yield ['pass_rate', false];
-        yield ['cvc_check', false];
+        foreach (['cvc_check', 'cvc_code', 'cvcCode', 'card.cvc_check', 'passcode', 'user_passcode', 'devicePasscode', 'pass_code', 'passCode', 'pass-code',
+            'login[pass_code]', 'otpcode', 'user_otpcode', 'cc_number', 'ccNumber', 'cc[number]', 'payment.cc_number'] as $key) {
+            yield [$key, true];
+        }
+        foreach (['compass_code', 'acc_number', 'accNumber', 'pass_rate', 'pass_count', 'cc_type', 'cc', 'number', 'zip_code'] as $key) {
+            yield [$key, false];
+        }
         yield ['bypass', false];
         yield ['clave_producto', false];
         yield ['card', false];
@@ -94,6 +100,7 @@ final class ScrubberTest extends TestCase
             yield [$key, false];
         }
         foreach (['authorization', 'Proxy-Authorization', 'authorisation', 'auth_token', 'auth', 'oauth', 'authorize_url', 'authenticated', 'author_token', 'author[password]',
+            'authorizacion', 'authorizacion_id', 'authorizor', 'authorizador', 'authorisor', 'authorizable', 'authoriz', 'AUTHORIZACION', 'author_ization', 'author-ized', 'AUTHOR_IS', 'authorIzador',
             'oauth_author', 'access_code', 'accessCode', 'security_code', 'verification_code', 'otp_code', 'session_id', 'session', 'token', 'tokens', 'auth_token_count',
             'csrf_token_count', 'token_counter', 'token_count_secret', 'coupon[code]', 'sort_pass', 'api.key', 'boarding_password'] as $key) {
             yield [$key, true];
@@ -116,6 +123,67 @@ final class ScrubberTest extends TestCase
             'code' => 'abc',
         ]));
         self::assertSame(['country' => ['code' => '[Filtered]']], (new Scrubber(['code']))->scrubDeep(['country' => ['code' => 'MX']]));
+    }
+
+    /**
+     * @return iterable<string, array{array<mixed>}>
+     */
+    public static function parents(): iterable
+    {
+        yield 'objects and lists' => [['country' => ['code' => 'MX'], 'errors' => [['code' => 'E1'], ['code' => 'E2']], 'sort' => ['key' => 'name'], 'coupon' => ['code' => 'S1'], 'code' => 'S2']];
+        yield 'after the end of an object' => [['country' => ['x' => ['y' => 1], 'code' => 'MX'], 'code' => 'S1', 'user' => ['country' => ['code' => 'MX'], 'code' => 'S2']]];
+        yield 'lists in lists' => [['errors' => [[['code' => 'E1']], ['a' => [['code' => 'S1']]], ['code' => 'E2']]]];
+        yield 'numbers as keys' => [['errors' => ['7' => ['code' => 'E1'], '07' => ['code' => 'S1'], '-0' => ['code' => 'S2'], '-3' => ['code' => 'E3']]]];
+        yield 'a value before the object' => [['country' => 'x', 'a' => ['code' => 'S1'], 'status' => null, 'b' => [['code' => 'S2']]]];
+        yield 'json text in a value' => [['country' => '{"code":"MX"}', 'coupon' => '{"code":"S1"}', 'errors' => ['[{"code":"E1"}]']]];
+        yield 'a list at the top' => [[['country' => ['code' => 'MX']], ['code' => 'S1']]];
+        yield 'signs in the values' => [['country' => ['name' => 'a}]{["', 'code' => 'MX'], 'x' => ['v' => '}', 'code' => 'S1']]];
+        yield 'camel case and other keys' => [['lastException' => ['Code' => 'E1', 'password' => 'S1'], 'cache' => ['key' => 'k1', 'code' => 'S2']]];
+    }
+
+    /**
+     * @param  array<mixed>  $data
+     */
+    #[DataProvider('parents')]
+    public function test_an_array_and_its_json_text_give_the_same_result(array $data): void
+    {
+        $scrubber = new Scrubber();
+        $clean = $scrubber->scrubDeep($data);
+        self::assertDoesNotMatchRegularExpression('/S[12]/', (string) json_encode($clean));
+        foreach ([0, JSON_PRETTY_PRINT, JSON_HEX_QUOT, JSON_UNESCAPED_SLASHES] as $flags) {
+            $json = (string) json_encode($data, $flags);
+            foreach ([$scrubber->scrubDeep($json), $scrubber->scrubBody($json), $scrubber->filterJsonKeys($json), json_decode((string) $scrubber->scrubDeep((string) json_encode($json)))] as $text) {
+                self::assertIsString($text);
+                self::assertStringNotContainsString("\0", $text);
+                self::assertSame($clean, json_decode($text, true));
+            }
+            // The JSON text has a parent when it is the value of a key.
+            self::assertSame($scrubber->scrubDeep(['error' => ['x' => 1] + $data])['error']['code'] ?? null, json_decode($scrubber->scrubDeep(['error' => json_encode(['x' => 1] + $data)])['error'], true)['code'] ?? null);
+            // The end of a cut text has the same rules.
+            self::assertDoesNotMatchRegularExpression('/S[12]/', $scrubber->scrubBody(substr($json, 0, -1)));
+        }
+    }
+
+    public function test_the_parent_rule_reads_a_json_text_one_time(): void
+    {
+        $scrubber = new Scrubber();
+        $row = '{"country":{"code":"MX"},"coupon":{"code":"S1"},"errors":[[{"code":"E1"}]],"n":[1,2,3]},';
+        foreach ([$row, '[', '{"country":', ']', '{"a":[', '{}[]'] as $part) {
+            $times = [];
+            foreach ([250_000, 1_000_000] as $bytes) {
+                $text = '[' . str_repeat($part, intdiv($bytes, strlen($part)));
+                $best = INF;
+                for ($i = 0; $i < 3; $i++) {
+                    $start = hrtime(true);
+                    $scrubber->filterJsonKeys($text);
+                    $best = min($best, (hrtime(true) - $start) / 1e9);
+                }
+                $times[] = $best;
+            }
+            self::assertLessThan(1.5, $times[1], $part);
+            // Four times the text costs about four times the time.
+            self::assertLessThan(10 * $times[0] + 0.01, $times[1], $part);
+        }
     }
 
     public function test_the_app_can_allow_a_key(): void
@@ -450,6 +518,15 @@ final class ScrubberTest extends TestCase
         ];
 
         self::assertSame($texts, (new Scrubber())->scrubDeep($texts));
+    }
+
+    public function test_a_rule_of_a_form_is_no_secret_only_with_an_arrow(): void
+    {
+        $scrubber = new Scrubber();
+
+        self::assertSame("'password' => 'required|min:8'", $scrubber->scrubText("'password' => 'required|min:8'"));
+        self::assertSame('<password>[Filtered]</password>', $scrubber->scrubText('<password>required</password>'));
+        self::assertSame("'password' => '[Filtered]'", $scrubber->scrubText("'password' => 'required|hunter2'"));
     }
 
     public function test_hostile_json_text_costs_little_time(): void

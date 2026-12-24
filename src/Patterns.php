@@ -11,14 +11,20 @@ namespace Mothtrap;
  *
  * A pattern of the app never stops the app: a bad pattern gives a problem for
  * the log and matches nothing.
+ *
+ * @internal
  */
 final class Patterns
 {
     /** The rules read this part of a text. A message of the event has the same limit. */
     private const MAX_TEXT = 8192;
 
-    /** "g" is a modifier of JavaScript. It makes the pattern bad, and not a text that never matches. */
-    private const EXPRESSION = '~^/.+/[gimsuxADJU]*$~Ds';
+    /**
+     * The modifiers of PHP, and one letter that is not a modifier, for example
+     * "I" or the "g" of JavaScript. Such a letter makes the pattern bad, and not
+     * a text that never matches. A path such as "/var/www/app" is a text.
+     */
+    private const EXPRESSION = '~^/.+/(?:[gimsuxADJU]*|[A-Za-z])$~Ds';
 
     /**
      * @param  list<string>  $texts

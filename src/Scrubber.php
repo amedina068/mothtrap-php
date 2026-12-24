@@ -34,6 +34,15 @@ final class Scrubber
 
     private const MAX_CACHED_KEYS = 1000;
 
+    /** The parents that filterJson() remembers. json_decode() has the same limit. */
+    private const MAX_JSON_DEPTH = 512;
+
+    /**
+     * Goes before a key that filterJson() keeps because of its parent. So the
+     * text rules, which do not know the parent, do not read the key.
+     */
+    private const KEPT = "\0";
+
     /** The words of the server. A key that contains one of them is sensitive. */
     public const DEFAULT_WORDS = [
         'password', 'passwd', 'pwd', 'secret', 'token', 'api_key', 'apikey', 'access_key',
@@ -45,15 +54,16 @@ final class Scrubber
     public const SDK_WORDS = [
         'signature', 'jwt', 'bearer', 'sessid', 'dsn', 'passphrase', 'credential',
         'encryption_key', 'license_key', 'recovery_code', 'access_code', 'security_code',
-        'verification_code', 'contrase',
+        'verification_code', 'contrase', 'passcode', 'otpcode',
     ];
 
     /**
      * Usual words that contain a word of the rules: "author", but not
-     * "authorize", and a number of tokens or of session minutes. The other
-     * parts of the key still obey the rules, for example "author_token".
+     * "authorize" or "author_ization", and a number of tokens or of session
+     * minutes. The other parts of the key still obey the rules, for example
+     * "author_token".
      */
-    private const NORMAL_WORDS = '~author(?!i[sz](?:e|at|ing))(?:s|ed|ing|ity|ship)?'
+    private const NORMAL_WORDS = '~author(?![_\s-]?i[sz])(?:s|ed|ing|ity|ship)?'
         . '|(?:token|session)s?_?(?:count|limit|lifetime|minutes|seconds)(?=\]|$)~D';
 
     /**
@@ -61,14 +71,20 @@ final class Scrubber
      * split at "_", ".", "[" and "]". So "otp_code" matches and "footprint"
      * does not.
      */
-    public const PART_WORDS = ['sig', 'otp', 'pin', 'sid'];
+    public const PART_WORDS = ['sig', 'otp', 'pin', 'sid', 'cvc'];
 
     /**
      * Short words that match only the last part of the key, split as for
-     * PART_WORDS. So "db_pass" matches, and "pass_rate" and "cvc_check" do not.
+     * PART_WORDS. So "db_pass" matches, and "pass_rate" does not.
      * "boarding_pass" does not match.
      */
-    public const LAST_PART_WORDS = ['pass', 'dbpass', 'cvc'];
+    public const LAST_PART_WORDS = ['pass', 'dbpass'];
+
+    /**
+     * Two parts, one after the other. So "cc_number" and "cc[number]" match, and
+     * "acc_number" and "compass_code" do not.
+     */
+    private const PART_PAIRS = ['_pass_code_', '_cc_number_'];
 
     /**
      * Very common words. They match only the whole key or its last part
@@ -263,10 +279,22 @@ final class Scrubber
     }
 
     /**
+     * True for a name of scrub_allow.
+     *
+     * @internal
+     */
+    public function allows(string $key): bool
+    {
+        return isset($this->allowed[self::exactName($key)]) && ! $this->isExtra($key);
+    }
+
+    /**
      * The words of "dbPass", "DBPass" and "accessKey" are "db_pass", "db_pass"
      * and "access_key".
+     *
+     * @internal
      */
-    private static function splitKey(string $key): string
+    public static function splitKey(string $key): string
     {
         return self::normalizeKey((string) preg_replace('/(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])/', '_', $key));
     }
@@ -303,6 +331,12 @@ final class Scrubber
         }
         foreach ([...self::DEFAULT_WORDS, ...self::SDK_WORDS] as $word) {
             if (str_contains($normal, $word) || str_contains($split, $word)) {
+                return true;
+            }
+        }
+        $path = '_' . implode('_', $parts) . '_';
+        foreach (self::PART_PAIRS as $pair) {
+            if (str_contains($path, $pair)) {
                 return true;
             }
         }
@@ -415,7 +449,7 @@ final class Scrubber
     public function scrubDeep(mixed $value, string $parent = ''): mixed
     {
         if (is_string($value)) {
-            return $this->scrubText(self::isJsonLike($value) ? $this->filterJsonKeys($value) : $value);
+            return self::isJsonLike($value) ? $this->scrubJson($value, $parent) : $this->scrubText($value);
         }
         if (! is_array($value)) {
             return $value;
@@ -468,7 +502,7 @@ final class Scrubber
                 return (string) json_encode($this->scrubDeep($decoded), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
             }
 
-            return $this->scrubText($this->filterJsonKeys($body));
+            return $this->scrubJson($body);
         }
         if ($form || self::isPairs($body)) {
             return $this->scrubQueryString($body);
@@ -481,24 +515,70 @@ final class Scrubber
      * Applies the key rules to JSON text, also when it does not parse. Each
      * "key": value with a sensitive key gets "key": "[Filtered]". The value
      * can end at the end of the text. This is filter_json_keys of the server,
-     * with one more rule: a string that has JSON text gets the same rules.
+     * with two more rules: a string that has JSON text gets the same rules,
+     * and the parent of a key counts as in scrubDeep().
+     *
+     * @param  string  $parent  The key that has this text.
      */
-    public function filterJsonKeys(string $text): string
+    public function filterJsonKeys(string $text, string $parent = ''): string
+    {
+        return $this->filterJson($text, $parent, '');
+    }
+
+    private function scrubJson(string $text, string $parent = ''): string
+    {
+        $filtered = $this->filterJson($text, $parent, self::KEPT);
+        $scrubbed = $this->scrubText($filtered);
+
+        return str_contains($filtered, '"' . self::KEPT) ? str_replace('"' . self::KEPT, '"', $scrubbed) : $scrubbed;
+    }
+
+    /**
+     * @param  string  $mark  Goes before each key that only its parent keeps.
+     */
+    private function filterJson(string $text, string $parent, string $mark): string
     {
         $length = strlen($text);
         $out = '';
         $copied = 0;
         $index = 0;
-        while ($index < $length) {
-            $index = strpos($text, '"', $index);
-            if ($index === false) {
+        // The key that has the current object or list, and the last key in it.
+        // A list gives its own key to its items.
+        $outer = [];
+        $tooDeep = 0;
+        $last = $parent;
+        while (true) {
+            $index += strcspn($text, '"{}[]', $index);
+            if ($index >= $length) {
                 break;
+            }
+            $byte = $text[$index];
+            if ($byte === '{' || $byte === '[') {
+                if (count($outer) < self::MAX_JSON_DEPTH) {
+                    $outer[] = $parent;
+                    $parent = $last;
+                } else {
+                    $tooDeep++;
+                }
+                $index++;
+
+                continue;
+            }
+            if ($byte !== '"') {
+                if ($tooDeep > 0) {
+                    $tooDeep--;
+                } else {
+                    $parent = $last = array_pop($outer) ?? $parent;
+                }
+                $index++;
+
+                continue;
             }
             $keyEnd = self::jsonStringEnd($text, $index);
             $colon = self::skipSpace($text, $keyEnd);
             if (($text[$colon] ?? '') !== ':') {
                 $string = substr($text, $index, $keyEnd - $index);
-                $filtered = $this->filterJsonString($string);
+                $filtered = $this->filterJsonString($string, $last);
                 if ($filtered !== $string) {
                     $out .= substr($text, $copied, $index - $copied) . $filtered;
                     $copied = $keyEnd;
@@ -509,7 +589,15 @@ final class Scrubber
             }
             $quoted = substr($text, $index, $keyEnd - $index);
             $key = json_decode($quoted);
-            if (! $this->isSensitive(is_string($key) ? $key : trim($quoted, '"'))) {
+            $key = is_string($key) ? $key : trim($quoted, '"');
+            if (! $this->isSensitive($key, $parent)) {
+                if ($mark !== '' && $parent !== '' && $this->isSensitiveKey($key)) {
+                    $out .= substr($text, $copied, $index + 1 - $copied) . $mark;
+                    $copied = $index + 1;
+                }
+                // PHP makes a number of the key "5", and scrubDeep() reads
+                // such a key as the position in a list.
+                $last = (string) (int) $key === $key ? $parent : $key;
                 $index = $colon + 1;
 
                 continue;
@@ -528,7 +616,7 @@ final class Scrubber
      * Filters the JSON text in one JSON string. The string has its quotes, but
      * the last one is absent when the text is cut.
      */
-    private function filterJsonString(string $string): string
+    private function filterJsonString(string $string, string $parent): string
     {
         // JSON text with a key has quotes, and they have a backslash here.
         if (! str_contains($string, '\\')) {
@@ -545,7 +633,7 @@ final class Scrubber
         if (! self::isJsonLike($text)) {
             return $string;
         }
-        $filtered = $this->filterJsonKeys($text);
+        $filtered = $this->filterJsonKeys($text, $parent);
         if ($filtered === $text) {
             return $string;
         }

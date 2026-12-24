@@ -14,6 +14,7 @@ use Mothtrap\Tests\Support\Schema;
 use Mothtrap\Transport\MemoryTransport;
 use PDO;
 use PDOException;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Ramsey\Uuid\Uuid;
 use RuntimeException;
@@ -145,8 +146,8 @@ final class AppDataTest extends TestCase
         $client->captureMessage('x');
 
         self::assertSame(['id' => 7, 'data' => ['plan' => 'pro']], $this->lastEvent($client)['user']);
-        // One line for each option, one time for each process.
-        self::assertCount(3, $this->logged);
+        // One line for each field, one time for each process.
+        self::assertCount(5, $this->logged);
         foreach (['send_user_email', 'send_user_name', 'send_user_ip'] as $option) {
             self::assertStringContainsString($option, implode("\n", $this->logged));
         }
@@ -157,6 +158,142 @@ final class AppDataTest extends TestCase
         $client->captureMessage('x');
         self::assertEquals(['id' => 7, 'name' => 'Ana', 'data' => ['ip' => '203.0.113.9', 'userName' => 'ana1', 'ip_address' => '203.0.113.9', 'plan' => 'pro']], $this->lastEvent($client)['user']);
         self::assertSame([], $this->logged);
+    }
+
+    /**
+     * @return iterable<string, array{string, string|null}>
+     */
+    public static function userFields(): iterable
+    {
+        foreach (['first_name', 'lastName', 'full-name', 'nickname', 'surname', 'display_name', 'user_name', 'apellidos'] as $name) {
+            yield $name => [$name, 'send_user_name'];
+        }
+        foreach (['phone', 'mobile', 'address', 'street', 'birthday', 'birth_date', 'dob', 'homeAddress', 'phone_number', 'address2', 'birthdate'] as $name) {
+            yield $name => [$name, 'scrub_allow'];
+        }
+        foreach (['last_login_ip', 'currentSignInIp', 'lastLoginIP', 'ips', 'ipv4', 'lastIPv6', 'ip-address', 'IPAddress', 'remote_addr', 'ip_country'] as $name) {
+            yield $name => [$name, 'send_user_ip'];
+        }
+        yield 'email_address' => ['email_address', 'send_user_email'];
+        foreach (['zip', 'shipping', 'tip', 'plan', 'plan_name', 'company_name', 'rename', 'phone_verified', 'address_id', 'tenant', 'description'] as $name) {
+            yield $name => [$name, null];
+        }
+    }
+
+    #[DataProvider('userFields')]
+    public function test_a_private_field_that_the_sdk_moves_needs_its_option(string $name, ?string $option): void
+    {
+        $user = ['id' => 7, $name => 'value-1'];
+        $client = $this->client(['debug' => true]);
+        $client->getScope()->setUser($user);
+        $client->captureMessage('x');
+        $data = $this->lastEvent($client)['user']['data'] ?? [];
+
+        self::assertSame(match ($option) {
+            null => [$name => 'value-1'],
+            'scrub_allow' => [$name => '[Filtered]'],
+            default => [],
+        }, $data);
+        self::assertCount($option === null ? 0 : 1, $this->logged);
+        self::assertStringContainsString((string) $option, $this->logged[0] ?? '');
+        self::assertStringContainsString($option === null ? '' : $name, $this->logged[0] ?? '');
+        self::assertStringNotContainsString('value-1', $this->logged[0] ?? '');
+
+        if ($option !== null) {
+            $client = $this->client(['debug' => true, $option => $option === 'scrub_allow' ? [$name] : true]);
+            $client->getScope()->setUser($user);
+            $client->captureMessage('x');
+            self::assertSame([$name => 'value-1'], $this->lastEvent($client)['user']['data']);
+            self::assertSame([], $this->logged);
+        }
+    }
+
+    public function test_a_private_field_inside_a_moved_field_obeys_the_same_rules(): void
+    {
+        $client = $this->client();
+        $client->getScope()->setUser(['id' => 7, 'plan' => ['name' => 'pro'], 'profile' => (object) ['firstName' => 'Ana', 'phone' => '55 1234', 'logins' => [['ip' => '203.0.113.9', 'n' => 1]]]]);
+        $client->captureMessage('x');
+
+        self::assertEquals([
+            'plan' => ['name' => 'pro'],
+            'profile' => ['__class' => 'stdClass', 'phone' => '[Filtered]', 'logins' => ['[Truncated]']],
+        ], $this->lastEvent($client)['user']['data']);
+    }
+
+    public function test_the_data_that_the_app_wrote_itself_stays(): void
+    {
+        $client = $this->client(['debug' => true]);
+        $data = ['first_name' => 'Ana', 'phone' => '55 1234', 'last_login_ip' => '203.0.113.9'];
+        $client->getScope()->setUser(['id' => 7, 'data' => $data]);
+        $client->captureMessage('x');
+
+        self::assertSame($data, $this->lastEvent($client)['user']['data']);
+        self::assertSame([], $this->logged);
+    }
+
+    public function test_infer_ip_does_not_go_to_user_data(): void
+    {
+        $client = $this->client(['debug' => true]);
+        $client->getScope()->setUser(['id' => 7, 'infer_ip' => 'never']);
+        $client->captureMessage('x');
+
+        self::assertSame(['id' => 7], $this->lastEvent($client)['user']);
+        self::assertSame([], $this->logged);
+    }
+
+    /**
+     * About 2.4 MB of JSON, inside all the limits of the serializer.
+     *
+     * @return array<string, array<string, string>>
+     */
+    private static function twoMegabytes(): array
+    {
+        $rows = [];
+        for ($i = 0; $i < 80; $i++) {
+            for ($j = 0; $j < 30; $j++) {
+                $rows['r' . $i]['c' . $j] = str_repeat('x', 1000);
+            }
+        }
+
+        return $rows;
+    }
+
+    public function test_the_moved_fields_of_a_user_never_cost_the_event(): void
+    {
+        $client = $this->client();
+        $client->getScope()->setUser(['id' => 7, 'plan' => 'pro', 'history' => self::twoMegabytes(), 'data' => ['age' => 5]])->setExtra('order', ['id' => 42]);
+        self::assertNotNull($client->captureException(new RuntimeException('x')));
+        $event = $this->lastEvent($client);
+
+        self::assertSame(5, $event['user']['data']['age']);
+        self::assertStringContainsString('too large', $event['user']['data']['history']);
+        self::assertSame(['order' => ['id' => 42]], $event['extra']);
+        self::assertNotEmpty($event['exceptions'][0]['frames'][0]['context']);
+    }
+
+    public function test_the_data_of_an_integration_goes_away_before_the_data_of_the_app(): void
+    {
+        $client = $this->client(['max_buffer_items' => 100]);
+        $client->addEventProcessor(static function (array $event) use ($client): array {
+            $client->removeFirst(['contexts', 'framework_data']);
+            $client->removeFirst(['contexts', 'mine', 'added'], ['extra', 'added'], ['extra', 'missing', 'x']);
+            $event['contexts']['framework_data'] = self::twoMegabytes();
+            $event['contexts']['mine']['added'] = 'small';
+            $event['extra']['added'] = 'small';
+
+            return $event;
+        });
+        $own = array_slice(self::twoMegabytes(), 0, 20);
+        $client->getScope()->setExtra('own', $own)->setContext('mine', ['a' => 1]);
+        for ($i = 0; $i < 5; $i++) {
+            self::assertNotNull($client->captureMessage('x'));
+        }
+        $event = $this->lastEvent($client);
+
+        self::assertEquals(['own' => $own, 'added' => 'small'], $event['extra']);
+        self::assertSame(['a' => 1, 'added' => 'small'], $event['contexts']['mine']);
+        self::assertSame(['_mothtrap'], array_keys($event['contexts']['framework_data']));
+        self::assertCount(5, $this->transport->events());
     }
 
     public function test_an_id_object_and_many_fields_have_the_limits_of_the_sdk(): void
