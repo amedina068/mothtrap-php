@@ -42,8 +42,9 @@ final class ReferenceScrubber
         $text = (string) preg_replace(self::EMAIL_PATTERN, Scrubber::FILTERED, $text);
 
         return (string) preg_replace_callback(
+            // The one difference: no card starts with 0 or 1.
             '/\d(?:[ -]?\d){12,18}/',
-            static fn(array $match): string => self::luhn((string) preg_replace('/\D/', '', $match[0])) ? Scrubber::FILTERED : $match[0],
+            static fn(array $match): string => $match[0][0] > '1' && self::luhn((string) preg_replace('/\D/', '', $match[0])) ? Scrubber::FILTERED : $match[0],
             $text,
         );
     }
