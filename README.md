@@ -43,7 +43,17 @@ composer require mothtrap/mothtrap-php
    ]);
    ```
 
-`init()` registers three handlers: one for uncaught exceptions, one for PHP errors and one for fatal errors at shutdown. Each handler keeps the handler that the app had before. The SDK sends the events after the script ends.
+`init()` registers three handlers: one for uncaught exceptions, one for PHP errors and one for fatal errors at shutdown. The exception handler of the app from before `init()` still runs. The SDK sends the events after the script ends.
+
+If the app installed its own error handler before `init()`, the SDK does not install one. PHP does not tell which error types that handler wants, so the SDK cannot call it correctly. Then a PHP warning makes no breadcrumb, and `capture_error_types` has no effect. Exceptions and fatal errors still make events. To use both handlers, set `error_types` to the types of your handler:
+
+```php
+set_error_handler($handler, E_WARNING | E_USER_ERROR);
+
+Mothtrap\Mothtrap::init(['error_types' => E_WARNING | E_USER_ERROR]);
+```
+
+CAUTION: Do not set `error_types` to more types than your handler has. The SDK calls your handler for each type in `error_types`. If your handler throws an exception for a notice, the request stops.
 
 ## Send events
 
@@ -82,7 +92,7 @@ A message with a placeholder, such as `{order}`, keeps its template. Mothtrap gr
 | `Mothtrap::init(array $options): Client` | Makes the global client. |
 | `Mothtrap::captureException(Throwable $e): ?string` | Sends an exception. Returns the event id. A second capture of the same exception object does nothing. |
 | `Mothtrap::captureMessage(string $message, Level\|string $level = Level::Info, array $params = []): ?string` | Sends a message. |
-| `Mothtrap::captureEvent(array $event): ?string` | Sends an event in the shape of the protocol. |
+| `Mothtrap::captureEvent(array $event): ?string` | Sends an event in the shape of the protocol. The event must have a `message` or `exceptions`. |
 | `Mothtrap::addBreadcrumb(string $message, string $category, string $type, Level $level, array $data)` | Adds a breadcrumb. |
 | `Mothtrap::configureScope(callable $callback)` | Changes the scope of the next events. |
 | `Mothtrap::withScope(callable $callback)` | Changes a copy of the scope in the callback only. |
@@ -162,6 +172,13 @@ With no `.git` folder and no variable, both methods return `null`. Then the depl
 | `blocked`, `turned_off` | An earlier answer of the server blocks deploys or turned off the SDK. The SDK sends no request. |
 | An answer code, for example `key_disabled` | The server refused the request. The message gives the fix. |
 
+## Upgrade from 0.6
+
+1. Look for a call of `set_error_handler()` that runs before `init()`. If your app has one, the SDK installs no error handler now, and `capture_error_types` has no effect. The SDK writes no log line about this.
+2. If you want breadcrumbs or events for the PHP warnings of such an app, set `error_types` to the types of your handler. The [Quick start](#quick-start) has an example.
+3. Expect some new issues one time. PHP warnings that a handler turns into an exception, fatal errors with PHP 8.5 and exceptions of an anonymous class make a new issue. The old issue gets no more events, so resolve it.
+4. If your code uses the result of `captureEvent()`, accept `null` for an event with no message and no exceptions.
+
 ## Upgrade from rustybar-php 0.1
 
 Version 0.2.0 renames the package. Protocol 1.1 changes only the names. The server key stays the same.
@@ -199,6 +216,7 @@ The SDK sends the header `Mothtrap-Protocol: 1.3`. It reads the rate limits from
 | `send_user_email` | `false` | Sends `user.email`. |
 | `send_user_name` | `false` | Sends `user.username` and `user.name`. |
 | `send_user_ip` | `false` | Sends `user.ip_address` (from `REMOTE_ADDR` in a web request). |
+| `send_exception_properties` | `false` | Sends the public properties of an exception (see [Privacy defaults](#privacy-defaults)). |
 | `in_app_include`, `in_app_exclude` | `[]` | Path prefixes. A frame that matches gets `in_app`. With no rule, the server decides. |
 | `project_root` | the folder of `vendor/` | Frame paths are relative to this folder. |
 | `context_lines` | `5` | The source lines before and after each frame line (0 to 5). |
@@ -213,12 +231,12 @@ The SDK sends the header `Mothtrap-Protocol: 1.3`. It reads the rate limits from
 | `mode` | `auto` | `request` sends at the end of the request. `worker` also sends while the process runs (see [Queue workers](#queue-workers-and-other-long-running-processes)). `auto` is `worker` in the CLI and `request` in a web server. |
 | `outage_pause` | `60` | The length of the outage pause, in seconds (1 to 3600). See [When Mothtrap is down](#when-mothtrap-is-down). |
 | `max_buffer_items` | `500` | The number of events that the buffer keeps. When the buffer is full, the SDK drops the new events. |
-| `max_buffer_bytes` | `5242880` | The bytes of JSON that the buffer keeps. |
+| `max_buffer_bytes` | `5242880` | The bytes of JSON that the buffer keeps. An exception with 30 frames has about 28 KB, so about 160 of them fill the buffer. |
 | `max_retries`, `max_retry_wait` | none | These options have no effect since version 0.5.0, because the SDK never retries. Remove them before version 1.0.0. |
 | `compress` | `true` | Compresses a body larger than 1 KiB with gzip. |
 | `register_error_handlers` | `true` | Registers the three PHP handlers. |
-| `error_types` | `E_ALL` | The PHP errors that the error handler reads. |
-| `capture_error_types` | `0` | The PHP errors that become events. The other errors become breadcrumbs. |
+| `error_types` | `E_ALL` | The PHP errors that the error handler reads. `0` installs no error handler. If the app has an older error handler, see [Quick start](#quick-start). |
+| `capture_error_types` | `0` | The PHP errors that become events. The other errors become breadcrumbs. If the app has an older error handler, this option needs `error_types` too. |
 | `flush_after_response` | `true` | Closes the PHP session before the send at the end of the process. Under PHP-FPM, it also ends the response before the send. See [A web request](#a-web-request). |
 | `logger` | `error_log()` | `fn (string $message): void`. The SDK logs its own problems here (see [The log lines](#the-log-lines)). Under PHP-FPM, use a logger that writes to a file. A logger that calls `error_log()` or writes to `php://stderr` can lose its lines after the response. Do not use a logger that sends its lines to Mothtrap. |
 | `transport` | the HTTP transport | A `TransportInterface`. `MemoryTransport` keeps the events for the tests of an app. |
@@ -232,11 +250,11 @@ An app in Docker often reaches Mothtrap by an internal name, for example the Com
 
 | Host | Example |
 |---|---|
-| `localhost` | `http://localhost:8000` |
-| A name with no dot, for example a Docker Compose service name | `http://mothtrap:8000` |
+| `localhost` | `http://localhost:8080` |
+| A name with no dot, for example a Docker Compose service name | `http://mothtrap:8080` |
 | A name that ends in `.localhost`, `.test`, `.internal` or `.local` | `http://mothtrap.internal`, `http://host.docker.internal` |
-| A loopback or private IPv4 address: `127.0.0.0/8`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` | `http://172.18.0.5:8000` |
-| The IPv6 loopback `::1`, or a unique local IPv6 address (`fc00::/7`) | `http://[fd00::5]:8000` |
+| A loopback or private IPv4 address: `127.0.0.0/8`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` | `http://172.18.0.5:8080` |
+| The IPv6 loopback `::1`, or a unique local IPv6 address (`fc00::/7`) | `http://[fd00::5]:8080` |
 
 The SDK refuses `http://` for all other hosts:
 
@@ -253,15 +271,21 @@ The SDK sends little personal data by default:
 
 - `user` has only `id`. The email, the name and the IP address need an option.
 - `request.headers` has only the allow list. `Authorization`, `Cookie`, `Set-Cookie` and `Proxy-Authorization` are never sent unless you add them by name.
+- No public property of an exception. A property can hold a name, a phone number or a bank account, and the scrubber does not know these values. If your exceptions have no such data, set `send_exception_properties` to `true`. Then the text, the numbers and the booleans of the public properties are in the context `exception`, for example `$orderId`.
 - No request body, no cookies, no environment variables and no frame arguments.
 - The scrubber puts `[Filtered]` in place of the value of each sensitive key (`password`, `token`, `secret`, `session`, `cookie` and more) and of each card number.
 
 The scrubber has these rules in addition to the default PII rules of the server:
 
-- More key words. A key that contains `signature`, `jwt`, `bearer`, `sessid` or `dsn` is sensitive. `sig`, `otp`, `pin` and `sid` must be a whole part of the key, for example `otp_code`. `code` and `key` must be the whole key or its last part, for example `user[code]`. So `status_code` and `cache_key` stay.
+- More key words. A key that contains `signature`, `jwt`, `bearer`, `sessid`, `dsn`, `passphrase`, `credential`, `encryption_key`, `license_key`, `recovery_code` or `contrase` is sensitive. `sig`, `otp`, `pin` and `sid` must be a whole part of the key, for example `otp_code`. `pass` and `cvc` must be the last part, for example `db_pass`. `code`, `key` and `clave` must be the whole key or the part after `.` or `[`, for example `user[code]`. So `status_code`, `cache_key` and `pass_rate` stay.
+- A key in camel case has the same rules, for example `dbPass` and `accessKey`.
 - Value patterns for free text. These values become `[Filtered]`: an email address, a `Bearer` token, a JSON Web Token, a Mothtrap key (`mts_`, `mtp_`, `rbs_` or `rbp_`), a bcrypt or Argon2 hash, the password in `scheme://user:password@host`, and the value of `key=value` or `"key": "value"` with a sensitive key.
+- Keys and tokens with a fixed form become `[Filtered]` in free text: AWS access key ids, Stripe keys and webhook secrets, GitHub tokens, Slack tokens, OpenAI and Anthropic keys, Google API keys, the `base64:` key of Laravel, and a private key in PEM form.
+- `Basic` and base64 text becomes `Basic [Filtered]` when the text decodes to `user:password`. An email address with `%40` becomes `[Filtered]`.
+- The value of a name such as `password`, `secret`, `token` or `api_key`, or of a name in `scrub_fields`, becomes `[Filtered]` in `'password' => 'x'` and `<password>x</password>`. In `password: x`, the value must have 6 or more characters with a letter and a digit. For a token, it must have 16 or more. So `Invalid password: too short` stays.
+- `card` and `salt` are normal words, so a key with this name keeps its value. The rule for card numbers applies to the value. If your app has secrets in these keys, add them to `scrub_fields`.
 - Command options. The value of an option with a sensitive name becomes `[Filtered]`, for example `--password=x`, `--token x` and `'--api-key' 'x'`. The SDK does not find a secret in an argument with no name, or in a short option such as `-px`.
-- The free text is the exception messages, `message.formatted`, `message.params`, the breadcrumb messages, the tag values, the transaction, the request body, the query values, the headers, the cookies, `extra`, the contexts, `user.data`, the data of a breadcrumb and the source lines of the frames.
+- The free text is the exception messages, `message.formatted`, `message.template`, `message.params`, the fingerprint, the breadcrumb messages, the tag values, the transaction, the request body, the query values, the headers, the cookies, `extra`, the contexts, `user.data`, the data of a breadcrumb and the source lines of the frames.
 - PCRE can stop at one of its limits, for example `pcre.backtrack_limit`. Then the whole text becomes `[Filtered: the SDK could not scrub this text]`.
 - A placeholder with a sensitive name, for example `{password}`, gets `[Filtered]` in place of its value.
 - A nested query parameter keeps its key name in the PHP form, for example `user[password]`.
@@ -272,6 +296,9 @@ The scrubber has these rules in addition to the default PII rules of the server:
 ## What the SDK sends
 
 - A frame has the function that holds its line. The throw frame has the function that threw. The oldest frame (the main script) has no function.
+- An app or a framework can turn a PHP warning into an `ErrorException`. Then the first frame is the place of the warning, and the frames of the error handler are not in the event.
+- A fatal error has one frame. With PHP 8.5 and later, it has the full stack, but not when the memory limit is the cause.
+- With `send_exception_properties`, the SDK reads the stored values of the public properties. It calls no method, no getter and no property hook. The scrubber applies to the values. An exception class with its own `__debugInfo()` has no such context.
 - PHP 8.4 puts the file of a closure into its name. The SDK makes that path relative to the project root, so a new deploy folder does not change the name.
 - The serializer stops at depth 5, at 1,024 characters for each string and at 100 keys for each array. An event is at most 1 MiB.
 - The serializer reads the data that an object already has in memory. It runs no code of the object, reads no iterator and starts no lazy object. So a log line or an event runs no query, and a generator or a cursor does not move. The next section shows the result for each type.
@@ -336,7 +363,7 @@ The events of an outage are lost. The SDK keeps no copy on the disk.
 
 | Answer | What the SDK does |
 |---|---|
-| `202` with a Mothtrap body, `422` | Done. The SDK never sends a rejected item again. |
+| `202` with a Mothtrap body, `422` | Done. The SDK never sends a rejected item again. It logs the code of the rejection one time. |
 | A network error, a timeout, `408`, each `5xx` | Starts a pause. |
 | A flush that takes more than 1 second, also when the server accepts it | Starts a pause. The log line says that the server is slow, and gives the time. |
 | A `2xx` or a `3xx` with no Mothtrap body, for example the page of a proxy | Starts a pause. The SDK does not follow a redirect. |
@@ -362,6 +389,7 @@ The SDK never writes one line for each lost event. It writes these lines:
 | The first dropped event of a worker or a command | The host, the cause, the end of the wait, and that this process drops its events | Each worker and each command |
 | A worker sends events again | The number of events that this process dropped | Each worker that dropped events |
 | A worker or a command ends | The number of events that this process dropped | Each worker and each command that dropped more than one event |
+| The server rejects an event | The host, the code of the server and its message, one time for each code | Each worker and each command. The web requests write it one time in an hour |
 | The buffer is full | The limits. After the next send, the number of events that this process dropped | Each worker and each command. The web requests write only the limits, one time in an hour |
 
 No line has the number of events that all the processes lost together. A web request does not write a line for the events that it drops in a pause. Thus the line of the start is the only line of an outage that only web requests see.
@@ -451,6 +479,7 @@ The SDK logs its problems with the prefix `[mothtrap]`. Under PHP-FPM, a line ca
 | "The key has a space or a control character" | The value of `MOTHTRAP_KEY` has a line break or a space inside. | Copy the server key again. |
 | "The buffer is full" | The process made more events than `max_buffer_items` or `max_buffer_bytes` before a send. | Call `Mothtrap::flush()` more often, or raise the limit. |
 | "The URL must start with https://" | `MOTHTRAP_URL` uses `http://` for a host that is not internal. | Use `https://`, or an internal host name (see [HTTPS and internal hosts](#https-and-internal-hosts)). |
+| A PHP warning makes no breadcrumb and no event | The app or its framework installed an error handler before `init()`. PHP does not tell its error types, so the SDK installs none. The SDK writes no log line about this. | Set `error_types` to the types of that handler (see [Quick start](#quick-start)). |
 | "The URL has user info" | `MOTHTRAP_URL` has a user name or a password. | Remove them from the URL. |
 
 ## Development

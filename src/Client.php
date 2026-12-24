@@ -36,6 +36,8 @@ final class Client
 
     public const WORKER_MAX_SECONDS = 5.0;
 
+    private const MAX_SCRUBBED_LINES = 2000;
+
     private readonly TransportInterface $transport;
 
     private readonly EventFactory $events;
@@ -67,7 +69,16 @@ final class Client
 
     private int $bufferBytes = 0;
 
+    /** True after a drop, when the space left is too small for an event of the usual size. */
+    private bool $full = false;
+
+    /** The size of the last event that measure() saw. */
+    private int $eventBytes = 0;
+
     private ?float $bufferSince = null;
+
+    /** @var array<array-key, string> Each source line of the last events, with its scrubbed text. */
+    private array $scrubbedLines = [];
 
     /** @var list<string> */
     private array $integrations = [];
@@ -92,14 +103,14 @@ final class Client
 
     public function __construct(public readonly Options $options)
     {
-        $this->processId = (int) getmypid();
+        $this->processId = Host::processId();
         // Two apps that share one cache must not share the state (audit P11).
         $namespace = $options->url !== null && $options->key !== null ? sha1($options->url . '|' . $options->key) : '';
         // The transport of an app, for example MemoryTransport, has no outage.
         $store = $options->stateStore ?? ($options->transport !== null ? new MemoryStateStore() : new FileStateStore());
         $this->state = new SendState($store, $namespace, $options->outagePause);
         // Without a URL or a key, the folder of the app names the app.
-        $this->logger = new SdkLogger($options->logger, SdkLogger::shared($namespace), $options->projectRoot ?? (string) getcwd());
+        $this->logger = new SdkLogger($options->logger, SdkLogger::shared($namespace), $options->projectRoot ?? (string) Host::ask(static fn(): string|false => getcwd()));
         $this->logger->hideKeyOf($options);
         $this->losses = new LossLog($this->state, $this->logger, $options->host(), $options->isLongProcess());
         foreach ($options->deprecatedEnv as $name) {
@@ -191,12 +202,18 @@ final class Client
      */
     public function withScope(callable $callback): mixed
     {
+        $depth = count($this->scopeStack);
         $this->scopeStack[] = $this->scope;
         $this->scope = clone $this->scope;
         try {
             return $callback($this->scope);
         } finally {
-            $this->scope = array_pop($this->scopeStack);
+            // After a reset() in the callback, the base scope is the current
+            // scope and the stack has no scope of this call.
+            if (isset($this->scopeStack[$depth])) {
+                $this->scope = $this->scopeStack[$depth];
+                array_splice($this->scopeStack, $depth);
+            }
         }
     }
 
@@ -338,6 +355,12 @@ final class Client
     public function captureEvent(array $event, ?Throwable $hint = null): ?string
     {
         try {
+            if (empty($event['message']) && empty($event['exceptions'])) {
+                $this->logger->error('captureEvent() got an event with no message and no exceptions, so the SDK dropped it. The server refuses such an event.');
+
+                return null;
+            }
+
             return $this->accepts() ? $this->process($event, $hint) : null;
         } catch (Throwable $error) {
             $this->logger->error('captureEvent failed: ' . $error->getMessage());
@@ -383,7 +406,7 @@ final class Client
 
     private function hasRoom(int $bytes): bool
     {
-        return count($this->buffer) < $this->options->maxBufferItems && $this->bufferBytes + $bytes <= $this->options->maxBufferBytes;
+        return ! $this->full && count($this->buffer) < $this->options->maxBufferItems && $this->bufferBytes + $bytes <= $this->options->maxBufferBytes;
     }
 
     /**
@@ -574,6 +597,7 @@ final class Client
         $this->buffer = [];
         $this->bufferTimes = [];
         $this->bufferBytes = 0;
+        $this->full = false;
         $this->bufferSince = null;
     }
 
@@ -583,7 +607,7 @@ final class Client
      */
     private function forgetParentProcess(): void
     {
-        $processId = (int) getmypid();
+        $processId = Host::processId();
         if ($processId !== $this->processId) {
             $this->processId = $processId;
             $this->busy = $this->sending = false;
@@ -798,9 +822,7 @@ final class Client
             $event = $this->applyBudget($event);
         }
 
-        $event = $this->fitSize($event);
-
-        return $event === null ? null : self::objectShapes($event);
+        return $this->fitSize(self::objectShapes($event));
     }
 
     /**
@@ -1045,6 +1067,7 @@ final class Client
                     : (is_string($value) ? $scrubber->scrubText($value) : $value);
             }
         }
+        $event = EventArray::mapKey($event, 'fingerprint', static fn(array $parts): array => array_map(static fn(mixed $part): mixed => is_string($part) ? $scrubber->scrubText($part) : $part, $parts));
         if (is_string($event['transaction'] ?? null)) {
             $event['transaction'] = $scrubber->scrubPath($scrubber->scrubText($event['transaction']));
         }
@@ -1064,8 +1087,10 @@ final class Client
             }
         }
         $event = EventArray::mapKey($event, 'message', static function (array $message) use ($scrubber): array {
-            if (is_string($message['formatted'] ?? null)) {
-                $message['formatted'] = $scrubber->scrubText($message['formatted']);
+            foreach (['formatted', 'template'] as $field) {
+                if (is_string($message[$field] ?? null)) {
+                    $message[$field] = $scrubber->scrubText($message[$field]);
+                }
             }
             if (isset($message['params'])) {
                 $message['params'] = $scrubber->scrubDeep($message['params']);
@@ -1084,9 +1109,12 @@ final class Client
             return $exception;
         });
 
-        // The frames of a recursion, and the frames of linked exceptions, have
-        // the same source lines.
-        $lines = [];
+        // The frames of a recursion, of linked exceptions and of the next events
+        // have the same source lines.
+        if (count($this->scrubbedLines) > self::MAX_SCRUBBED_LINES) {
+            $this->scrubbedLines = [];
+        }
+        $lines = &$this->scrubbedLines;
         $scrubLine = static function (mixed $line) use ($scrubber, &$lines): mixed {
             return is_string($line) ? $lines[$line] ??= $scrubber->scrubText($line) : $line;
         };
@@ -1148,12 +1176,12 @@ final class Client
                 return $frame;
             }),
         ];
-        if (strlen(self::encode($event)) <= self::MAX_EVENT_BYTES) {
+        if ($this->measure($event) <= self::MAX_EVENT_BYTES) {
             return $event;
         }
         foreach ($steps as $step) {
             $event = $step($event);
-            if (strlen(self::encode($event)) <= self::MAX_EVENT_BYTES) {
+            if ($this->measure($event) <= self::MAX_EVENT_BYTES) {
                 return $event;
             }
         }
@@ -1163,11 +1191,14 @@ final class Client
     }
 
     /**
-     * @param  array<mixed>  $value
+     * The bytes of the event as JSON. enqueue() needs the same number, and the
+     * JSON of an event is a large part of its cost.
+     *
+     * @param  array<mixed>  $event
      */
-    private static function encode(array $value): string
+    private function measure(array $event): int
     {
-        return (string) json_encode($value, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR);
+        return $this->eventBytes = strlen((string) json_encode($event, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR));
     }
 
     /**
@@ -1177,9 +1208,14 @@ final class Client
      */
     private function enqueue(array $item): bool
     {
-        $size = strlen(self::encode($item['data']));
+        $size = $this->eventBytes;
         $this->sendFullBuffer($size);
         if (! $this->hasRoom($size)) {
+            // One large event does not make the buffer full. When the space
+            // left is small, the next events do not fit too. Then accepts()
+            // refuses them before the SDK builds them.
+            $space = $this->options->maxBufferBytes - $this->bufferBytes;
+            $this->full = $this->buffer !== [] && $space < 2 * $this->bufferBytes / count($this->buffer);
             $this->dropForFullBuffer();
 
             return false;

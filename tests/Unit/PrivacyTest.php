@@ -307,4 +307,31 @@ final class PrivacyTest extends TestCase
 
         self::assertSame('Login for hunter3 failed', $this->onlyEvent($client)['message']['formatted']);
     }
+
+    public function test_the_fingerprint_and_the_template_are_scrubbed(): void
+    {
+        $client = $this->client();
+        $client->getScope()->setFingerprint(['{{ default }}', 'user ana@example.com', 'password=hunter2']);
+        $client->captureMessage('login of bob@example.com in {shop}', params: ['shop' => 'centro']);
+
+        $event = $this->onlyEvent($client);
+        self::assertSame(['{{ default }}', 'user [Filtered]', 'password=[Filtered]'], $event['fingerprint']);
+        self::assertSame('login of [Filtered] in {shop}', $event['message']['template']);
+        $this->assertNoSecret(['ana@', 'bob@', 'hunter2']);
+    }
+
+    public function test_the_source_lines_of_a_message_stack_are_scrubbed(): void
+    {
+        $client = $this->client(['attach_stacktrace' => true]);
+        $this->login($client);
+
+        self::assertStringContainsString('captureMessage', $this->onlyEvent($client)['stacktrace']['frames'][0]['context']['line']);
+        $this->assertNoSecret([strrev('ECRUOS-NI-TERC3S')]);
+    }
+
+    private function login(Client $client): void
+    {
+        $password = 'S3CRET-IN-SOURCE';
+        $client->captureMessage('login');
+    }
 }

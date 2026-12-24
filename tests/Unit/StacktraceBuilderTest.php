@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Mothtrap\Tests\Unit;
 
+use ErrorException;
 use Mothtrap\Event\StacktraceBuilder;
 use Mothtrap\Options;
 use Mothtrap\Tests\Fixtures\Thrower;
@@ -195,5 +196,42 @@ final class StacktraceBuilderTest extends TestCase
         self::assertLessThan(5 * $short, $long);
         self::assertSame(__FILE__, (string) realpath(dirname(__DIR__, 2) . '/' . $frames[0]['file']));
         self::assertArrayNotHasKey('function', $frames[StacktraceBuilder::MAX_FRAMES - 1]);
+    }
+
+    public function test_an_error_handler_that_throws_is_not_in_the_frames(): void
+    {
+        // The handler of Laravel: a closure of the framework calls a method that throws.
+        $throwing = new class {
+            public function handleError(int $level, string $message, string $file, int $line): never
+            {
+                throw new ErrorException($message, 0, $level, $file, $line);
+            }
+        };
+        set_error_handler(static fn(int $level, string $message, string $file, int $line) => $throwing->handleError($level, $message, $file, $line));
+        try {
+            $error = $this->caught(fn() => $this->readsUndefinedKey());
+        } finally {
+            restore_error_handler();
+        }
+
+        $frames = $this->builder()->fromThrowable($error);
+        self::assertSame(self::class . '::readsUndefinedKey', $frames[0]['function']);
+        self::assertStringContainsString("['missing']", $frames[0]['context']['line']);
+        self::assertStringNotContainsString('handleError', (string) json_encode(array_column($frames, 'function')));
+        self::assertNotSame($frames[0]['line'], $frames[1]['line']);
+    }
+
+    private function readsUndefinedKey(): mixed
+    {
+        return []['missing'];
+    }
+
+    public function test_an_error_exception_of_the_app_keeps_its_frames(): void
+    {
+        $error = $this->caught(fn() => throw new ErrorException('from the app'));
+        $other = $this->caught(fn() => throw new ErrorException('another place', 0, E_WARNING, '/srv/other.php', 7));
+
+        self::assertCount(count($error->getTrace()) + 1, $this->builder()->fromThrowable($error));
+        self::assertCount(count($other->getTrace()) + 1, $this->builder()->fromThrowable($other));
     }
 }

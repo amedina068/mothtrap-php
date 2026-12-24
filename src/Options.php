@@ -68,6 +68,8 @@ final class Options implements \JsonSerializable
 
     public readonly bool $sendUserName;
 
+    public readonly bool $sendExceptionProperties;
+
     public readonly bool $collectRequest;
 
     /** @var list<string> */
@@ -117,6 +119,9 @@ final class Options implements \JsonSerializable
 
     public readonly int $captureErrorTypes;
 
+    /** True when the app gives error_types. See ErrorHandler. */
+    public readonly bool $hasErrorTypes;
+
     public readonly bool $flushAfterResponse;
 
     public readonly ?TransportInterface $transport;
@@ -155,7 +160,7 @@ final class Options implements \JsonSerializable
             'compress', 'project_root',
             'scrub', 'scrub_fields', 'register_error_handlers', 'error_types', 'capture_error_types',
             'flush_after_response', 'transport', 'http_client', 'state_store', 'logger', 'sdk',
-            'send_user_name', 'collect_request',
+            'send_user_name', 'send_exception_properties', 'collect_request',
         ];
         $unknown = array_diff(array_keys($options), $known);
         if ($unknown !== []) {
@@ -178,8 +183,7 @@ final class Options implements \JsonSerializable
         }
         $this->deprecatedEnv = $deprecated;
         $this->dist = self::optionalString($options, 'dist', null);
-        $hostname = gethostname();
-        $this->serverName = self::optionalString($options, 'server_name', $hostname === false ? null : $hostname);
+        $this->serverName = self::optionalString($options, 'server_name', Host::ask(static fn(): string|false => gethostname()) ?: null);
         $this->sampleRate = max(0.0, min(1.0, self::float($options, 'sample_rate', 1.0)));
         $this->beforeSend = self::closure($options, 'before_send');
         $this->beforeBreadcrumb = self::closure($options, 'before_breadcrumb');
@@ -190,6 +194,7 @@ final class Options implements \JsonSerializable
         $this->sendUserEmail = self::bool($options, 'send_user_email', false);
         $this->sendUserIp = self::bool($options, 'send_user_ip', false);
         $this->sendUserName = self::bool($options, 'send_user_name', false);
+        $this->sendExceptionProperties = self::bool($options, 'send_exception_properties', false);
         $this->collectRequest = self::bool($options, 'collect_request', true);
         $this->inAppInclude = self::stringList($options, 'in_app_include');
         $this->inAppExclude = self::stringList($options, 'in_app_exclude');
@@ -218,6 +223,7 @@ final class Options implements \JsonSerializable
         $this->registerErrorHandlers = self::bool($options, 'register_error_handlers', true);
         $this->errorTypes = self::int($options, 'error_types', E_ALL);
         $this->captureErrorTypes = self::int($options, 'capture_error_types', 0);
+        $this->hasErrorTypes = isset($options['error_types']);
         $this->flushAfterResponse = self::bool($options, 'flush_after_response', true);
         $this->transport = self::instance($options, 'transport', TransportInterface::class);
         $this->httpClient = self::instance($options, 'http_client', HttpClientInterface::class);
@@ -440,23 +446,16 @@ final class Options implements \JsonSerializable
         if (array_key_exists($option, $options)) {
             return null;
         }
-        $value = self::env('MOTHTRAP_' . $name);
+        $value = Host::env('MOTHTRAP_' . $name);
         if ($value !== null) {
             return $value;
         }
-        $value = self::env('RUSTYBAR_' . $name);
+        $value = Host::env('RUSTYBAR_' . $name);
         if ($value !== null) {
             $deprecated[] = 'RUSTYBAR_' . $name;
         }
 
         return $value;
-    }
-
-    private static function env(string $name): ?string
-    {
-        $value = getenv($name);
-
-        return is_string($value) && $value !== '' ? $value : null;
     }
 
     private static function guessProjectRoot(): ?string
@@ -471,7 +470,7 @@ final class Options implements \JsonSerializable
         // vendor/composer/ClassLoader.php: the root is two folders up from vendor.
         $root = dirname($file, 3);
 
-        return is_dir($root) ? $root : null;
+        return Host::ask(static fn(): bool => is_dir($root), true) ? $root : null;
     }
 
     /**

@@ -41,7 +41,10 @@ final class Scrubber
     ];
 
     /** The words of the SDK only. A key that contains one of them is sensitive. */
-    public const SDK_WORDS = ['signature', 'jwt', 'bearer', 'sessid', 'dsn'];
+    public const SDK_WORDS = [
+        'signature', 'jwt', 'bearer', 'sessid', 'dsn', 'passphrase', 'credential',
+        'encryption_key', 'license_key', 'recovery_code', 'contrase',
+    ];
 
     /**
      * Short words. They match only a whole part of the key. The parts are
@@ -51,10 +54,26 @@ final class Scrubber
     public const PART_WORDS = ['sig', 'otp', 'pin', 'sid'];
 
     /**
+     * Short words that match only the last part of the key, split as for
+     * PART_WORDS. So "db_pass" matches, and "pass_rate" and "cvc_check" do not.
+     */
+    public const LAST_PART_WORDS = ['pass', 'cvc'];
+
+    /**
      * Very common words. They match only the whole key or its last part
      * after "." or "[". So "user[code]" matches and "status_code" does not.
      */
-    public const KEY_WORDS = ['code', 'key'];
+    public const KEY_WORDS = ['code', 'key', 'clave'];
+
+    /**
+     * The words of a password or a token. The names in KEY_WORDS and names
+     * such as "session" are also normal words in a text, so STRONG_PATTERNS and
+     * $colonPattern use only these words and the words of the app.
+     */
+    public const STRONG_WORDS = [
+        'password', 'passwd', 'pwd', 'passphrase', 'secret', 'token', 'api_key', 'apikey',
+        'access_key', 'private_key', 'encryption_key', 'credential',
+    ];
 
     /**
      * The value patterns for free text, in their order. Each match becomes
@@ -73,13 +92,42 @@ final class Scrubber
         '~\$2[abxy]?\$\d{2}\$[./A-Za-z0-9]{22,}~' => self::FILTERED,
         // An Argon2 hash.
         '~\$argon2(?:id|i|d)\$[A-Za-z0-9=,$./+]+~' => self::FILTERED,
+        // The id of an AWS access key.
+        '~\b(?:AKIA|ASIA)[A-Z0-9]{16}\b~' => self::FILTERED,
+        // A secret or restricted key of Stripe, and its webhook secret.
+        '~\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}~' => self::FILTERED,
+        '~\bwhsec_[A-Za-z0-9+/=]{16,}~' => self::FILTERED,
+        // The tokens of GitHub.
+        '~\bgh[pousr]_[A-Za-z0-9]{36,}~' => self::FILTERED,
+        '~\bgithub_pat_[A-Za-z0-9_]{22,}~' => self::FILTERED,
+        // The tokens of Slack.
+        '~\bxox[abeoprs]-[A-Za-z0-9\-]{10,}~' => self::FILTERED,
+        '~\bxapp-[0-9]-[A-Za-z0-9\-]{10,}~' => self::FILTERED,
+        // The keys of OpenAI and Anthropic.
+        '~\bsk-(?:(?:proj|ant|svcacct|admin)-[A-Za-z0-9_\-]{20,}|[A-Za-z0-9]{32,})~' => self::FILTERED,
+        // A Google API key.
+        '~\bAIza[0-9A-Za-z_\-]{35}~' => self::FILTERED,
+        // A Laravel key of 32 or 16 bytes.
+        '~\bbase64:(?:[A-Za-z0-9+/]{43}=|[A-Za-z0-9+/]{22}==)~' => self::FILTERED,
+        // A private key in PEM form, also when its end is cut.
+        self::PEM_PATTERN => self::FILTERED,
     ];
+
+    private const PEM_PATTERN = '~-----BEGIN ' . self::PEM_NAME . '-----(?:' . self::PEM_BODY . '-----END ' . self::PEM_NAME . '-----'
+        . '|(?:\s|\\\\[nr])*+[A-Za-z0-9+/=]{16}' . self::PEM_BODY . ')~';
+
+    private const PEM_NAME = '(?:(?!PRIVATE KEY)[A-Z0-9 ])*+PRIVATE KEY(?: BLOCK)?';
+
+    private const PEM_BODY = '(?:[^\-]++|-(?!----(?:END|BEGIN) ))*+';
 
     /**
      * The text that each pattern of VALUE_PATTERNS needs, in the same order.
      * A search for this text is much faster than the pattern.
      */
-    private const VALUE_NEEDLES = ['://', '_', 'eyJ', 'bearer', '$2', '$argon2'];
+    private const VALUE_NEEDLES = [
+        '://', '_', 'eyJ', 'bearer', '$2', '$argon2', 'IA', 'k_', 'whsec_', 'gh', 'github_pat_',
+        'xox', 'xapp-', 'sk-', 'AIza', 'base64:', 'PRIVATE KEY',
+    ];
 
     /**
      * An email address. It runs after the key=value rule. A match can start
@@ -87,6 +135,23 @@ final class Scrubber
      * match (\G). So the pattern reads a long run one time.
      */
     public const EMAIL_PATTERN = '~(?:\G|(?<![A-Za-z0-9._%+\-]))[A-Za-z0-9._%+\-]++@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}~';
+
+    /** An email address in a URL-encoded text. */
+    public const ENCODED_EMAIL_PATTERN = '~(?<![A-Za-z0-9._%+\-])(?:[A-Za-z0-9._+\-]|%(?!40))++%40[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}~';
+
+    /** Basic and base64 text. It is a secret when the text decodes to user:password. */
+    private const BASIC_PATTERN = '~\b(basic\s++)([A-Za-z0-9+/]{2,}+={0,2})~i';
+
+    /**
+     * 'name' => 'value' as in PHP code, and <name>value</name>. The value of a
+     * name with a word of STRONG_WORDS becomes [Filtered]. The groups are: the
+     * text before the name, the name, the text before the value, the value and
+     * the text after the value. The array has the text that each pattern needs.
+     */
+    private const STRONG_PATTERNS = [
+        '=>' => '~((["\']))([A-Za-z_][A-Za-z0-9_.\-]*+)(\2\s*+=>\s*+(["\']))((?:(?!\5)[^\\\\]|\\\\.)++)(\5)~s',
+        '</' => '~(<())([A-Za-z_][A-Za-z0-9_.:\-]*+)((?:\s[^<>]*+)?>())([^<]++)(</\3\s*+>)~',
+    ];
 
     /**
      * key=value with no space, key = 'value' with a quoted value, and
@@ -99,6 +164,17 @@ final class Scrubber
     /** @var list<string> */
     private array $words;
 
+    /** @var list<string> */
+    private array $strongWords;
+
+    /**
+     * "password: value" with no quotes is often prose. So the name must end with
+     * a word of STRONG_WORDS, and the value must have 6 or more characters with
+     * a letter and a digit. A token needs 16 or more characters, because
+     * a parser writes "unexpected token: name1".
+     */
+    private ?string $colonPattern = null;
+
     /** @var array<string, bool> */
     private array $sensitive = [];
 
@@ -107,11 +183,9 @@ final class Scrubber
      */
     public function __construct(array $extraWords = [])
     {
-        $words = [...self::DEFAULT_WORDS, ...self::SDK_WORDS];
-        foreach ($extraWords as $word) {
-            $words[] = self::normalizeKey($word);
-        }
-        $this->words = array_values(array_unique($words));
+        $extraWords = array_map(self::normalizeKey(...), $extraWords);
+        $this->words = array_values(array_unique([...self::DEFAULT_WORDS, ...self::SDK_WORDS, ...$extraWords]));
+        $this->strongWords = array_values(array_filter(array_unique([...self::STRONG_WORDS, ...$extraWords]), static fn(string $word): bool => $word !== ''));
     }
 
     public static function normalizeKey(string $key): string
@@ -138,18 +212,20 @@ final class Scrubber
     private function matchesRule(string $key): bool
     {
         $normal = self::normalizeKey($key);
+        // The words of "dbPass" and "accessKey" are "db_pass" and "access_key".
+        $split = self::normalizeKey((string) preg_replace('/(?<=[a-z0-9])(?=[A-Z])/', '_', $key));
         foreach ($this->words as $word) {
-            if (str_contains($normal, $word)) {
+            if (str_contains($normal, $word) || str_contains($split, $word)) {
                 return true;
             }
         }
-        $parts = preg_split('/[_.\[\]]+/', $normal, -1, PREG_SPLIT_NO_EMPTY);
+        $parts = preg_split('/[_.\[\]]+/', $split, -1, PREG_SPLIT_NO_EMPTY);
         $last = preg_split('/[.\[\]]+/', $normal, -1, PREG_SPLIT_NO_EMPTY);
         if ($parts === false || $last === false) {
             // PCRE stopped. The key can be sensitive.
             return true;
         }
-        if (array_intersect($parts, self::PART_WORDS) !== []) {
+        if (array_intersect($parts, self::PART_WORDS) !== [] || ($parts !== [] && in_array(end($parts), self::LAST_PART_WORDS, true))) {
             return true;
         }
 
@@ -411,14 +487,69 @@ final class Scrubber
         if (strpbrk($text, '=:') !== false) {
             $text = $this->scrubKeyValues($text);
         }
+        $text = $this->scrubStrongNames($text);
+        if (stripos($text, 'basic') !== false) {
+            $text = preg_replace_callback(self::BASIC_PATTERN, static function (array $match): string {
+                $user = base64_decode($match[2], true);
+
+                return $user !== false && str_contains($user, ':') && preg_match('/^[^\p{Cc}]+$/u', $user) === 1 ? $match[1] . self::FILTERED : $match[0];
+            }, $text) ?? self::NOT_SCRUBBED;
+        }
         if (str_contains($text, '--')) {
             $text = (new CommandLine($this))->filter($text);
         }
         if (str_contains($text, '@')) {
             $text = preg_replace(self::EMAIL_PATTERN, self::FILTERED, $text) ?? self::NOT_SCRUBBED;
         }
+        if (str_contains($text, '%40')) {
+            $text = preg_replace(self::ENCODED_EMAIL_PATTERN, self::FILTERED, $text) ?? self::NOT_SCRUBBED;
+        }
 
         return $text;
+    }
+
+    private function scrubStrongNames(string $text): string
+    {
+        foreach (self::STRONG_PATTERNS as $needle => $pattern) {
+            if (str_contains($text, $needle)) {
+                $text = preg_replace_callback(
+                    $pattern,
+                    fn(array $match): string => $this->isStrong($match[3]) ? $match[1] . $match[3] . $match[4] . self::FILTERED . $match[7] : $match[0],
+                    $text,
+                ) ?? self::NOT_SCRUBBED;
+            }
+        }
+        if (! str_contains($text, ':')) {
+            return $text;
+        }
+
+        return preg_replace_callback(
+            $this->colonPattern ??= $this->colonPattern(),
+            static fn(array $match): string => preg_match('/[0-9]/', $match[3]) === 1 && preg_match('/[A-Za-z]/', $match[3]) === 1
+                && (strlen($match[3]) >= 16 || ! str_ends_with(strtolower($match[1]), 'token'))
+                ? $match[1] . $match[2] . self::FILTERED
+                : $match[0],
+            $text,
+        ) ?? self::NOT_SCRUBBED;
+    }
+
+    private function colonPattern(): string
+    {
+        $names = implode('|', array_map(static fn(string $word): string => str_replace('_', '[_\\-]', preg_quote($word, '~')), $this->strongWords));
+
+        return '~(?<![A-Za-z0-9_.\-\[\]])([A-Za-z_][A-Za-z0-9_.\-]*+)(?<=' . $names . ')(:[ \t]*+)([^\s,;"\'()<>{}\[\]]{6,}+)~i';
+    }
+
+    private function isStrong(string $name): bool
+    {
+        $name = self::normalizeKey($name);
+        foreach ($this->strongWords as $word) {
+            if (str_contains($name, $word)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private function scrubKeyValues(string $text): string

@@ -339,4 +339,24 @@ final class HttpTransportTest extends TestCase
         self::assertSame('invalid_key', $state->disabledReason());
         self::assertTrue($state->isBlocked('event'));
     }
+
+    public function test_a_rejected_event_writes_one_line_with_the_cause(): void
+    {
+        $rejected = static fn(string $code, string $message): array => ['id' => 'x', 'status' => 'rejected', 'error' => ['code' => $code, 'message' => $message]];
+        $transport = $this->transport();
+        $none = new HttpResponse(422, [], (string) json_encode(['error' => ['code' => 'no_item_accepted'], 'items' => [$rejected('invalid_item', 'The id is not a UUID.')]]));
+        $this->http->queue(
+            $none,
+            $none,
+            new HttpResponse(202, [], (string) json_encode(['items' => [['id' => 'x', 'status' => 'accepted'], $rejected('item_too_large', 'Too large.'), $rejected('rate_limited', 'Later.')]])),
+        );
+        for ($i = 0; $i < 3; $i++) {
+            $transport->send(self::items(1), self::SDK);
+        }
+
+        self::assertSame([
+            '[mothtrap] The server errors.example.com rejected an event with invalid_item (The id is not a UUID). The SDK does not send it again.',
+            '[mothtrap] The server errors.example.com rejected an event with item_too_large (Too large). The SDK does not send it again.',
+        ], $this->logged);
+    }
 }

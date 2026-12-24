@@ -37,9 +37,9 @@ final class Release
 
     private static function env(string $name): ?string
     {
-        $value = getenv($name);
+        $value = trim((string) Host::env($name));
 
-        return is_string($value) && trim($value) !== '' ? trim($value) : null;
+        return $value === '' ? null : $value;
     }
 
     /**

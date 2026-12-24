@@ -32,6 +32,17 @@ final class CurlClient implements HttpClientInterface
     public function __construct(private readonly bool $quickExit = true) {}
 
     /**
+     * False without ext-curl, and also when the host disables one of its
+     * functions, for example curl_exec().
+     */
+    public static function isAvailable(): bool
+    {
+        $needed = ['curl_init', 'curl_setopt', 'curl_setopt_array', 'curl_exec', 'curl_getinfo', 'curl_error', 'curl_reset'];
+
+        return array_filter($needed, 'function_exists') === $needed;
+    }
+
+    /**
      * Frees the handle of a failed request in a process that can fork. This
      * call can wait for the lookup of the host name.
      */

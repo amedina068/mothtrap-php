@@ -370,4 +370,36 @@ final class BufferTest extends TestCase
         self::assertStringNotContainsString("\e", $this->logged[0]);
         self::assertLessThan(2_100, strlen($this->logged[0]));
     }
+
+    public function test_a_buffer_with_no_space_builds_no_more_events(): void
+    {
+        $built = 0;
+        $client = $this->client([
+            'max_buffer_bytes' => 100_000,
+            'before_send' => static function (array $event) use (&$built): array {
+                $built++;
+
+                return $event;
+            },
+        ]);
+        $client->holdAutoFlush();
+        $capture = static fn(): ?string => $client->captureMessage('x', fields: ['extra' => array_fill(0, 10, str_repeat('a b ', 250))]);
+        for ($i = 0; $i < 1000; $i++) {
+            $capture();
+        }
+        self::assertSame($client->pending() + 1, $built);
+        self::assertSame(['event' => 1000 - $client->pending()], $client->state()->dropped());
+
+        $client->flush();
+        self::assertNotNull($capture());
+    }
+
+    public function test_one_large_event_does_not_close_the_buffer(): void
+    {
+        $client = $this->client(['max_buffer_bytes' => 100_000]);
+        $client->holdAutoFlush();
+        self::assertNotNull($client->captureMessage('small'));
+        self::assertNull($client->captureMessage('large', fields: ['extra' => array_fill(0, 100, str_repeat('a b ', 250))]));
+        self::assertNotNull($client->captureMessage('small'));
+    }
 }
