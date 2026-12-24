@@ -57,6 +57,12 @@ At the end of a request with events, the SDK closes the PHP session. Under PHP-F
 
 CAUTION: If a destructor writes to `$_SESSION` at the end of a request with events, the value is lost. To keep it, set `flush_after_response` to `false`. Then the user waits for the send.
 
+If a shutdown function of the app calls `exit()` or throws, the events still arrive. The events are lost in these cases:
+
+- A shutdown function that the app registered before `init()` calls `exit()` after a fatal error.
+- A shutdown function calls `exit()`, and then the destructor of a global object throws.
+- A shutdown function has a fatal error, for example a full memory.
+
 ## Workers and commands
 
 In the `worker` mode, the SDK sends when the buffer has 50 events or 1 MiB, or when its first event is 5 seconds old. It looks at the buffer only when a new event comes.

@@ -48,12 +48,12 @@ final class Scrubber
     public const DEFAULT_WORDS = [
         'password', 'passwd', 'pwd', 'secret', 'token', 'api_key', 'apikey', 'access_key',
         'auth', 'credentials', 'cookie', 'session', 'csrf', 'xsrf', 'private_key',
-        'client_secret', 'credit_card', 'card_number', 'cvv', 'ssn',
+        'client_secret', 'credit_card', 'card_number', 'cvv',
     ];
 
     /** The words of the SDK only. A key that contains one of them is sensitive. */
     public const SDK_WORDS = [
-        'signature', 'jwt', 'bearer', 'sessid', 'dsn', 'passphrase', 'credential',
+        'signature', 'jwt', 'bearer', 'sessid', 'passphrase', 'credential',
         'encryption_key', 'license_key', 'recovery_code', 'access_code', 'security_code',
         'verification_code', 'contrase', 'passcode', 'otpcode',
         'accesskey', 'privatekey', 'encryptionkey', 'licensekey', 'creditcard', 'cardnumber',
@@ -63,18 +63,21 @@ final class Scrubber
     /**
      * Usual words that contain a word of the rules: "author", but not
      * "authorize" or "author_ization", and a number of tokens or of session
-     * minutes. The other parts of the key still obey the rules, for example
-     * "author_token", "authorssn" and "authorspin".
+     * minutes. Also "authentic", "possession" and "assessId". The other parts of
+     * the key still obey the rules, for example "author_token", "authorssn",
+     * "authorspin" and "posSession".
      */
-    private const NORMAL_WORDS = '~author(?![_\s-]?i[sz])(?:(?:s|ed|ing|ity|ship)(?:(?![a-z])|(?=(?:sig|otp|pin|sid|cvcs?|cc_?number|(?:db)?pass)\d*(?![a-z]))))?'
-        . '|(?:token|session)s?_?(?:count|limit|lifetime|minutes|seconds)(?=\]|$)~D';
+    private const NORMAL_WORDS = '~author(?![_\s-]?i[sz])(?:(?:s|ed|ing|ity|ship)(?:(?![a-z])|(?=(?:sig|otp|pin|sid|cvcs?|ssn(?:s|o|um|umber)?|dsns?|cc_?number|(?:db)?pass)\d*(?![a-z]))))?'
+        . '|(?:token|session)s?_?(?:count|limit|lifetime|minutes|seconds)(?=\]|$)'
+        . '|authentic(?!a)|possession|assess(?=id)~D';
 
     /**
      * Short words. They match only a whole part of the key. The parts are
      * split at "_", ".", "[" and "]". So "otp_code" matches and "footprint"
-     * does not. A part can end with a number, for example "pin2".
+     * does not. "className" and "goodsName" have "ssn" and "dsn" in the middle.
+     * A part can end with a number, for example "pin2".
      */
-    public const PART_WORDS = ['sig', 'otp', 'pin', 'sid', 'cvc', 'cvcs', 'ccnumber'];
+    public const PART_WORDS = ['sig', 'otp', 'pin', 'sid', 'cvc', 'cvcs', 'ccnumber', 'ssn', 'ssns', 'ssno', 'ssnum', 'ssnumber', 'dsn', 'dsns'];
 
     /**
      * Short words that match only the last part of the key, split as for

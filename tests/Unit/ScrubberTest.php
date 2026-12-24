@@ -107,6 +107,28 @@ final class ScrubberTest extends TestCase
         }
     }
 
+    public function test_a_word_in_the_middle_of_a_usual_name_does_not_filter_it(): void
+    {
+        $scrubber = new Scrubber();
+        $sent = [
+            // ssn
+            'className', 'classname', 'class_name', 'classNames', 'CLASSNAME', 'businessName', 'processName', 'accessNumber', 'passName', 'addressNumber', 'witnessName',
+            // dsn
+            'goodsName', 'fieldsName', 'fieldsname', 'recordsNumber', 'adsNumber', 'kidsName',
+            // auth, sessid and session
+            'authentic', 'isAuthentic', 'authenticityScore', 'assessId', 'assessID', 'riskAssessId', 'possession', 'ballPossession',
+        ];
+        $filtered = [
+            'ssn', 'user_ssn', 'userSsn', 'userSSN', 'user[ssn]', 'ssn2', 'ssnNumber', 'ssn_last4', 'last4SSN', 'SSNs', 'SSNo', 'SSNumber', 'authorssn',
+            'dsn', 'DSNs', 'sentry_dsn', 'SENTRY_DSN', 'databaseDsn', 'dsnUrl', 'db[dsn]', 'dsn2',
+            'auth', 'authentication', 'authenticated', 'authenticator', 'authenticity_token', 'authentification', 'PHPSESSID', 'sessid', 'assess_session', 'posSession', 'pos_session', 'possession_token',
+        ];
+        foreach ([[$sent, false], [$filtered, true]] as [$keys, $expected]) {
+            self::assertSame([], array_values(array_filter($keys, static fn(string $key): bool => $scrubber->isSensitive($key) !== $expected)));
+        }
+        self::assertSame("className='App' ssn='[Filtered]'", $scrubber->scrubText("className='App' ssn='123'"));
+    }
+
     public function test_the_parent_tells_if_a_code_or_a_key_is_a_usual_word(): void
     {
         self::assertSame([
