@@ -4,10 +4,15 @@ All notable changes to `mothtrap/mothtrap-php` (formerly `rustybar/rustybar-php`
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-24
+
+### Security
+
+- A small JSON text can no longer use all the memory of a request. Before, JSON strings in JSON strings with about 24 levels (3 KB) became two times longer at each level, if the innermost text had a secret. If the scrubber makes such a string more than 4 times longer, the string becomes `[Filtered]`. Versions 0.6.0 to 0.8.0 have this fault. Update if your app adds texts of its users to the events.
+- The scrubber also reads the value of a key that is not sensitive. Before, a secret in such a value stayed in the event, for example `url='https://host/?api_key=x&password=y'`, `{"url":"https:\/\/host\/?password=y"}` and JSON text in a JSON string.
+
 ### Fixed
 
-- The scrubber also reads the value of a key that is not sensitive. Before, a secret in such a value stayed in the event, for example `url='https://host/?api_key=x&password=y'`, `{"url":"https:\/\/host\/?password=y"}` and JSON text in a JSON string.
-- JSON strings in JSON strings with many levels do not use the full memory. If the scrubber makes such a string more than 4 times longer, the string becomes `[Filtered]`.
 - The events arrive when a shutdown function of the app calls `exit()` or throws. The SDK then sends them when PHP destroys its objects. Before, all the events of the process were lost. The exception of the shutdown function also makes an event.
 - A memory limit error arrives when many small strings fill the memory. Before, the SDK had no memory to load one of its classes.
 - An `E_USER_ERROR` or an `E_RECOVERABLE_ERROR` that ends the script makes an event, also with no `capture_error_types`. If a handler of the app handles the error, it makes no event. If the handler captures an `ErrorException` for it, there is one event.
