@@ -4,11 +4,13 @@ declare(strict_types=1);
 
 namespace Mothtrap\Tests\Unit;
 
+use Illuminate\Support\Collection;
 use Mothtrap\Client;
 use Mothtrap\Http\HttpResponse;
 use Mothtrap\Options;
 use Mothtrap\Release;
-use Mothtrap\Tests\Fixtures\CountingCollection;
+use Mothtrap\Tests\Fixtures\AppObject;
+use Mothtrap\Tests\Fixtures\Order;
 use Mothtrap\Tests\Support\FakeHttpClient;
 use Mothtrap\Transport\HttpTransport;
 use Mothtrap\Transport\MemoryStateStore;
@@ -74,16 +76,17 @@ final class HardeningTest extends TestCase
     {
         $transport = new MemoryTransport();
         $client = $this->client([], $transport);
-        $collection = new CountingCollection(['a']);
+        AppObject::$calls = [];
+        $collection = new Collection([Order::of(['id' => 7])]);
         $client->configureScope(static fn($scope) => $scope->setExtra('items', $collection));
 
         $client->captureEvent($client->eventFactory()->fromFatalError('Allowed memory size exhausted', __FILE__, __LINE__, E_ERROR));
         $client->captureException(new \RuntimeException('after'), ['type' => 'php.shutdown', 'handled' => false, 'synthetic' => true]);
         $client->flush();
 
-        self::assertSame(0, $collection->calls);
+        self::assertSame([], AppObject::$calls);
         self::assertCount(2, $transport->events());
-        self::assertSame(['a'], $transport->events()[0]['extra']['items']);
+        self::assertSame([['__class' => Order::class, 'id' => 7]], $transport->events()[0]['extra']['items']);
     }
 
     public function test_p9_a_breadcrumb_keeps_no_live_object(): void

@@ -227,6 +227,7 @@ final class EventFactory
             $value === null => 'null',
             is_bool($value) => $value ? 'true' : 'false',
             is_scalar($value) => (string) $value,
+            $value instanceof \Throwable => Serializer::throwableText($value),
             $value instanceof \Stringable => self::text($value),
             $value instanceof \DateTimeInterface => \DateTimeImmutable::createFromInterface($value)->format(\DateTimeInterface::RFC3339),
             is_object($value) => '[' . Serializer::className($value) . ']',

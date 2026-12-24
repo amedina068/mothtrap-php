@@ -219,4 +219,89 @@ final class ScrubberTest extends TestCase
             ini_set('pcre.jit', $old[1]);
         }
     }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private static function jsonColumn(): array
+    {
+        return [
+            'theme' => 'dark',
+            'credentials' => ['user' => 'S3CRET-A', 'list' => ['S3CRET-B']],
+            'api_tokens' => ['S3CRET-C'],
+            'pin' => 987654,
+            'more' => json_encode(['size' => 5, 'token' => 'S3CRET-D"\\', 'inside' => json_encode(['pin' => 987654, 'session' => ['S3CRET-E'], 'é/' => 1])]),
+            'list' => [json_encode(['cvv' => 987])],
+        ];
+    }
+
+    public function test_a_text_with_json_gets_the_key_rules(): void
+    {
+        $column = self::jsonColumn();
+        $clean = (new Scrubber())->scrubDeep($column);
+        self::assertIsArray($clean);
+        foreach ([0, JSON_PRETTY_PRINT, JSON_HEX_QUOT, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE] as $flags) {
+            $json = (string) json_encode($column, $flags);
+            foreach ([$json, " \n" . $json] as $text) {
+                $out = (new Scrubber())->scrubDeep(['settings' => $text])['settings'];
+                self::assertStringNotContainsString('S3CRET', $out);
+                self::assertStringNotContainsString('987', $out);
+                self::assertSame($clean, json_decode($out, true));
+            }
+            // The app encoded the text two times.
+            $out = (new Scrubber())->scrubDeep((string) json_encode($json));
+            self::assertSame($clean, json_decode(json_decode($out), true));
+        }
+    }
+
+    public function test_json_that_is_cut_at_any_character_leaks_nothing(): void
+    {
+        $scrubber = new Scrubber();
+        foreach ([0, JSON_PRETTY_PRINT, JSON_HEX_QUOT] as $flags) {
+            $json = (string) json_encode(self::jsonColumn(), $flags);
+            foreach ([$json, (string) json_encode($json, $flags)] as $text) {
+                for ($length = 1; $length <= strlen($text); $length++) {
+                    foreach (['', '...'] as $end) {
+                        $out = $scrubber->scrubDeep(substr($text, 0, $length) . $end);
+                        self::assertDoesNotMatchRegularExpression('~S3C|98~', $out, substr($text, 0, $length));
+                    }
+                }
+            }
+        }
+    }
+
+    public function test_json_with_no_secret_and_text_that_looks_like_json_stay(): void
+    {
+        $texts = [
+            '{"size": 5, "tags": ["a\\"b", "c\\/d"], "inside": "{\\"size\\": 5}"}',
+            '[2026-12-23 10:00:00] local.ERROR: no file "a.txt"',
+            '[]', '{', '"', '"\\', '{"a', '["\\ud83d', '" quoted "',
+        ];
+
+        self::assertSame($texts, (new Scrubber())->scrubDeep($texts));
+    }
+
+    public function test_hostile_json_text_costs_little_time(): void
+    {
+        $nested = 'x';
+        while (strlen($nested) < 100_000) {
+            $nested = (string) json_encode(['a' => $nested, 'token' => 1]);
+        }
+        $texts = [
+            $nested,
+            '[' . str_repeat('"', 100_000),
+            '[' . str_repeat('"\\"', 33_000),
+            '["' . str_repeat('\\', 100_001),
+            '["' . str_repeat('\\"{', 33_000),
+            '{"token":' . str_repeat('[', 100_000),
+            str_repeat('{"token":', 11_000),
+            str_repeat('["\\"token\\":', 7_000),
+        ];
+        $scrubber = new Scrubber();
+        foreach ($texts as $text) {
+            $start = hrtime(true);
+            $scrubber->filterJsonKeys($text);
+            self::assertLessThan(0.5, (hrtime(true) - $start) / 1e9, substr($text, 0, 20));
+        }
+    }
 }

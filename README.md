@@ -266,6 +266,7 @@ The scrubber has these rules in addition to the default PII rules of the server:
 - A nested query parameter keeps its key name in the PHP form, for example `user[password]`.
 - The `Referer` and `Origin` headers, the request URL and the URL of a breadcrumb get the URL rules. A part of the URL path becomes `[Filtered]` when it looks like a token: 32 or more letters, digits, `-` and `_`, with a digit, and not a UUID. A shorter token in the path stays. If your routes have short tokens in the path, remove them in `before_send`.
 - A JSON request body that does not parse gets the key rules on its keys, as on the server.
+- A string in the data that starts as JSON text also gets the key rules on its keys, for example a JSON column of a model. The rules apply to JSON text that is cut, and to JSON text in a JSON string.
 
 ## What the SDK sends
 
@@ -281,15 +282,25 @@ The scrubber has these rules in addition to the default PII rules of the server:
 | Object | What the event has |
 |---|---|
 | An Eloquent model | Its attributes, as the database has them, with the rules of `$hidden` and `$visible`. No accessor, no cast and no relation. |
-| An Eloquent model with its own `getHidden()` or `getVisible()` | The class name |
 | A Laravel collection or paginator | Its first 100 items |
+| A model, a collection or a paginator that hides data with its own code. The list is under this table. | The class name |
+| An object of a class with its own `__debugInfo()` | The class name |
 | A `LazyCollection`, a generator or a cursor | The class name |
 | A UUID or ULID object of `ramsey/uuid` or `symfony/uid`, and a Laravel `Stringable` | Its text. A subclass in your app gives the class name. |
 | Any other `JsonSerializable` object, for example a DTO, a `JsonResource` or a `Fluent` | The class name, also when the object has public properties |
 | A date | The date in RFC 3339 |
 | An enum | Its value, or its name when it has no value |
 | An exception | Its class and its message |
-| Any other object | Its public properties, with no property that has a `get` hook |
+| Any other object | Its first 100 public properties, with no property that has a `get` hook |
+
+If your class, its parent in your app or a trait has its own version of one of these methods, the event has only the class name:
+
+- Model: `getHidden()`, `getVisible()`, `getAttributes()`, `getArrayableAttributes()`, `getArrayableItems()`, `attributesToArray()`, `toArray()` or `jsonSerialize()`.
+- Collection or paginator: `all()`, `toArray()` or `jsonSerialize()`.
+
+The SDK does not run these methods, so it cannot know which data they remove. This rule also applies to the classes of other packages, for example a trait that changes `attributesToArray()`.
+
+CAUTION: Do not use an accessor or a cast to hide a value. The event has the value of the database. Put the name of the attribute in `$hidden`.
 
 The SDK does not call `jsonSerialize()`, because this method can run a query. If the event needs the data of a DTO, give the array to the SDK and not the object:
 
@@ -299,7 +310,7 @@ Mothtrap::setExtra('order', $dto->toArray());
 
 If the DTO has no `toArray()`, use `$dto->jsonSerialize()`. This code runs at each call, also when the SDK does not send the event.
 
-If a message has a placeholder, for example `Order {id} failed`, the SDK calls `__toString()` of the object for `{id}`. It does not do this for a model, a collection or a paginator.
+If a message has a placeholder, for example `Order {id} failed`, the SDK calls `__toString()` of the object for `{id}`. It does not do this for a model, a collection or a paginator. For an exception, the message gets its class and its message, with no stack trace.
 
 ## When Mothtrap is down
 

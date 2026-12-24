@@ -10,7 +10,7 @@ use DateTimeImmutable;
 use DateTimeInterface;
 use JsonSerializable;
 use PropertyHookType;
-use ReflectionMethod;
+use ReflectionClass;
 use ReflectionProperty;
 use SplObjectStorage;
 use Throwable;
@@ -52,6 +52,27 @@ final class Serializer
         'Symfony\Component\Uid\AbstractUid' => 'Symfony\Component\Uid\\',
         'Illuminate\Support\Stringable' => 'Illuminate\Support\\',
     ];
+
+    /**
+     * The methods of an Eloquent model, of a Laravel collection and of a
+     * Laravel paginator that choose what the app shows. If the app has its own
+     * version of one of them, only the code of the app knows which data is
+     * private.
+     */
+    private const MODEL_OUTPUT = [
+        'getHidden', 'getVisible', 'getAttributes', 'getArrayableAttributes', 'getArrayableItems',
+        'attributesToArray', 'toArray', 'jsonSerialize',
+    ];
+
+    private const LIST_OUTPUT = ['all', 'toArray', 'jsonSerialize'];
+
+    /**
+     * The result of the reflection of each class, because a collection can
+     * have many objects of one class.
+     *
+     * @var array<class-string, array{private: bool, hooked: array<string, true>}>
+     */
+    private static array $classes = [];
 
     private int $nodes = 0;
 
@@ -104,6 +125,15 @@ final class Serializer
         $nul = strpos($name, "\0");
 
         return $nul === false ? $name : substr($name, 0, $nul);
+    }
+
+    /**
+     * The class and the message of an exception. Its __toString() also gives
+     * the stack trace.
+     */
+    public static function throwableText(Throwable $error, int $max = self::MAX_STRING): string
+    {
+        return sprintf('%s: %s', self::className($error), self::cut($error->getMessage(), $max));
     }
 
     public function serialize(mixed $value, int $depth = 1): mixed
@@ -187,7 +217,7 @@ final class Serializer
             return '[' . self::className($value) . ']';
         }
         if ($value instanceof Throwable) {
-            return sprintf('%s: %s', self::className($value), self::cut($value->getMessage(), $this->maxString));
+            return self::throwableText($value, $this->maxString);
         }
         $text = self::textOf($value);
         if ($text !== null) {
@@ -199,10 +229,19 @@ final class Serializer
 
         $this->path[$value] = true;
         try {
-            return $this->serializeProperties($value, get_mangled_object_vars($value), $depth);
+            return $this->serializeData($value, $depth);
         } finally {
             unset($this->path[$value]);
         }
+    }
+
+    /**
+     * True for a class of a library. An anonymous class of the app has the
+     * name of its parent, then a NUL byte.
+     */
+    private static function isFrom(string $class, string $namespace): bool
+    {
+        return str_starts_with($class, $namespace) && ! str_contains($class, "\0");
     }
 
     /**
@@ -211,7 +250,7 @@ final class Serializer
     private static function textOf(object $value): ?string
     {
         foreach (self::TEXT_TYPES as $type => $namespace) {
-            if ($value instanceof $type && str_starts_with($value::class, $namespace)) {
+            if ($value instanceof $type && self::isFrom($value::class, $namespace)) {
                 try {
                     return (string) $value;
                 } catch (Throwable) {
@@ -238,24 +277,28 @@ final class Serializer
 
     /**
      * - An Eloquent model gives its attributes, as the database has them.
-     * - A JsonSerializable collection or paginator gives its items.
+     * - A Laravel collection or paginator gives its items.
+     * - An object that hides data with its own code gives its class name. See
+     *   MODEL_OUTPUT, LIST_OUTPUT and __debugInfo().
      * - Any other JsonSerializable object gives its class name. Its
      *   jsonSerialize() is code of the app, and its public properties can have
      *   data that jsonSerialize() hides.
      * - Any other object gives its public properties.
-     *
-     * @param  array<array-key, mixed>  $properties  All the properties, with the names of get_mangled_object_vars().
      */
-    private function serializeProperties(object $value, array $properties, int $depth): mixed
+    private function serializeData(object $value, int $depth): mixed
     {
         $class = self::className($value);
+        $facts = self::$classes[$value::class] ??= self::inspect($value);
+        if ($facts['private']) {
+            return '[' . $class . ']';
+        }
         if (self::isModel($value)) {
-            $attributes = self::modelAttributes($value, $properties);
+            $attributes = self::modelAttributes(get_mangled_object_vars($value));
 
             return $attributes === null ? '[' . $class . ']' : ['__class' => $class] + $this->serializeArray($attributes, $depth);
         }
         if ($value instanceof JsonSerializable) {
-            $items = $value instanceof Traversable ? self::items($properties) : null;
+            $items = $value instanceof Traversable ? self::property(get_mangled_object_vars($value), 'items') : null;
 
             return match (true) {
                 is_array($items) => $this->serializeArray($items, $depth),
@@ -264,26 +307,76 @@ final class Serializer
                 default => '[' . $class . ']',
             };
         }
-        $public = array_filter($properties, static fn(int|string $name): bool => self::isReadable($value, (string) $name), ARRAY_FILTER_USE_KEY);
+        $public = $this->serializePublic($value, $facts['hooked'], $depth);
 
-        return $public === [] ? '[' . $class . ']' : ['__class' => $class] + $this->serializeArray($public, $depth);
+        return $public === [] ? '[' . $class . ']' : ['__class' => $class] + $public;
     }
 
     /**
-     * True for a public property. A property with a get hook gives another
+     * The first public properties. A property with a get hook gives another
      * value than the stored one, and the hook is code of the app.
+     *
+     * @param  array<string, true>  $hooked
+     * @return array<string, mixed>
      */
-    private static function isReadable(object $value, string $name): bool
+    private function serializePublic(object $value, array $hooked, int $depth): array
     {
-        if (str_starts_with($name, "\0")) {
-            return false;
+        // A copy of the properties can cost much memory. A loop on the object
+        // makes no copy, but it runs an iterator or a hook, and it starts a
+        // lazy object.
+        $copy = $value instanceof Traversable || $hooked !== []
+            || (PHP_VERSION_ID >= 80400 && (new ReflectionClass($value))->isUninitializedLazyObject($value));
+        // PHP can loop on the public properties of each object.
+        /** @var iterable<array-key, mixed> $properties */
+        $properties = $copy ? get_mangled_object_vars($value) : $value;
+        $out = [];
+        $count = 0;
+        foreach ($properties as $name => $item) {
+            if ($copy && (str_starts_with((string) $name, "\0") || isset($hooked[$name]))) {
+                continue;
+            }
+            $count++;
+            if ($count <= $this->maxKeys) {
+                $out[self::cut((string) $name, 200)] = $this->serialize($item, $depth + 1);
+            }
+        }
+        if ($count > $this->maxKeys) {
+            $out['...'] = sprintf('[%d more keys]', $count - $this->maxKeys);
         }
 
-        if (PHP_VERSION_ID < 80400) {
-            return true;
+        return $out;
+    }
+
+    /**
+     * Tells if the class hides data with its own code, and which public
+     * properties have a get hook.
+     *
+     * @return array{private: bool, hooked: array<string, true>}
+     */
+    private static function inspect(object $value): array
+    {
+        $class = new ReflectionClass($value);
+        $output = match (true) {
+            self::isModel($value) => self::MODEL_OUTPUT,
+            $value instanceof JsonSerializable && $value instanceof Traversable => self::LIST_OUTPUT,
+            default => [],
+        };
+        $private = $class->hasMethod('__debugInfo') && $class->getMethod('__debugInfo')->isUserDefined();
+        foreach ($output as $method) {
+            // The methods of a trait have the class that uses the trait.
+            $private = $private || ($class->hasMethod($method)
+                && ! self::isFrom($class->getMethod($method)->getDeclaringClass()->getName(), 'Illuminate\\'));
+        }
+        $hooked = [];
+        if (PHP_VERSION_ID >= 80400) {
+            foreach ($class->getProperties(ReflectionProperty::IS_PUBLIC) as $property) {
+                if ($property->hasHook(PropertyHookType::Get)) {
+                    $hooked[$property->getName()] = true;
+                }
+            }
         }
 
-        return ! (new ReflectionProperty($value, $name))->hasHook(PropertyHookType::Get);
+        return ['private' => $private, 'hooked' => $hooked];
     }
 
     /**
@@ -300,52 +393,43 @@ final class Serializer
 
     /**
      * The attributes of a model, with the rules of $visible and $hidden. Null
-     * when the app has its own getHidden() or getVisible(). Then only the code
-     * of the app knows which attributes are private.
+     * when one of these properties is not an array, because the rule is then
+     * not known.
      *
-     * @param  array<array-key, mixed>  $properties
+     * @param  array<array-key, mixed>  $properties  The names are as in get_mangled_object_vars().
      * @return array<array-key, mixed>|null
      */
-    private static function modelAttributes(object $model, array $properties): ?array
+    private static function modelAttributes(array $properties): ?array
     {
-        foreach (['getHidden', 'getVisible'] as $method) {
-            if (method_exists($model, $method) && (new ReflectionMethod($model, $method))->hasPrototype()) {
-                return null;
-            }
-        }
-        $attributes = $properties["\0*\0attributes"] ?? null;
-        if (! is_array($attributes)) {
+        $attributes = self::property($properties, 'attributes');
+        $visible = self::property($properties, 'visible');
+        $hidden = self::property($properties, 'hidden');
+        if (! is_array($attributes) || ! is_array($visible) || ! is_array($hidden)) {
             return null;
         }
-        $visible = self::names($properties["\0*\0visible"] ?? null);
         if ($visible !== []) {
-            $attributes = array_intersect_key($attributes, $visible);
+            $attributes = array_intersect_key($attributes, self::names($visible));
         }
 
-        return array_diff_key($attributes, self::names($properties["\0*\0hidden"] ?? null));
+        return array_diff_key($attributes, self::names($hidden));
     }
 
     /**
-     * @return array<array-key, int>
+     * @param  array<mixed>  $names
+     * @return array<array-key, int|string>
      */
-    private static function names(mixed $names): array
+    private static function names(array $names): array
     {
-        return is_array($names) ? array_flip(array_filter($names, 'is_string')) : [];
+        return array_flip(array_filter($names, static fn(mixed $name): bool => is_string($name) || is_int($name)));
     }
 
     /**
-     * The value of the property "items", public or not.
+     * The value of a protected property. A subclass can make it public.
      *
      * @param  array<array-key, mixed>  $properties
      */
-    private static function items(array $properties): mixed
+    private static function property(array $properties, string $name): mixed
     {
-        foreach ($properties as $name => $value) {
-            if ($name === 'items' || str_ends_with((string) $name, "\0items")) {
-                return $value;
-            }
-        }
-
-        return null;
+        return $properties["\0*\0" . $name] ?? $properties[$name] ?? null;
     }
 }
