@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Mothtrap\Event;
 
+use Mothtrap\Host;
 use Mothtrap\Quiet;
 use Mothtrap\Serializer;
 
@@ -59,14 +60,14 @@ final class SourceReader
         if (count($this->cache) >= self::MAX_CACHED_FILES) {
             array_shift($this->cache);
         }
-        $content = Quiet::run(static function () use ($path): string|false {
+        $content = Host::ask(static fn(): string|false => Quiet::run(static function () use ($path): string|false {
             if (! is_file($path) || ! is_readable($path)) {
                 return false;
             }
             $size = filesize($path);
 
             return $size !== false && $size <= self::MAX_FILE_BYTES ? file_get_contents($path) : false;
-        });
+        }), false);
 
         return $this->cache[$path] = $content === false ? null : array_map(
             static fn(string $text): string => Serializer::cut(rtrim($text, "\r"), 1024),

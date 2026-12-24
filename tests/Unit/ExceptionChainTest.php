@@ -11,6 +11,7 @@ use Mothtrap\Event\EventFactory;
 use Mothtrap\Options;
 use Mothtrap\Tests\Support\Schema;
 use Mothtrap\Transport\MemoryTransport;
+use PHPUnit\Framework\Attributes\RequiresPhp;
 use PHPUnit\Framework\TestCase;
 use ReflectionProperty;
 use RuntimeException;
@@ -117,5 +118,60 @@ final class ExceptionChainTest extends TestCase
         self::assertIsArray($exceptions[1]['mechanism']);
         self::assertSame(1, $exceptions[1]['mechanism']['exception_id']);
         self::assertSame(0, $exceptions[1]['mechanism']['parent_id']);
+    }
+
+    public function test_an_anonymous_class_gives_a_name_with_no_path(): void
+    {
+        $client = $this->client();
+        $client->captureException(new class ('x') extends RuntimeException {});
+
+        self::assertSame('RuntimeException@anonymous', $this->exceptionsOf($client)[0]['type']);
+    }
+
+    public function test_the_public_values_of_an_exception_are_in_a_context(): void
+    {
+        $client = $this->client();
+        $client->captureException(new class ('x') extends RuntimeException {
+            public int $orderId = 42;
+
+            public ?string $gateway = 'mail ana@example.com';
+
+            public string $apiToken = 'hunter2';
+
+            public bool $retry = false;
+
+            public ?string $nothing = null;
+
+            /** @var list<int> */
+            public array $list = [1];
+
+            protected string $hidden = 'protected';
+
+            public function __get(string $name): never
+            {
+                throw new RuntimeException('The SDK must not call this method.');
+            }
+        });
+        $client->flush();
+
+        self::assertSame(
+            ['orderId' => 42, 'gateway' => 'mail [Filtered]', 'apiToken' => '[Filtered]', 'retry' => false],
+            (array) $this->transport->events()[0]['contexts']['exception'],
+        );
+    }
+
+    #[RequiresPhp('>= 8.4.0')]
+    public function test_a_property_hook_of_an_exception_does_not_run(): void
+    {
+        $class = eval('return new class ("x") extends RuntimeException {
+            public int $calls = 0;
+            public string $plan { get { $this->calls++; return "gold"; } }
+            public string $name = "Ana" { get { $this->calls++; return $this->name; } }
+        };');
+        $client = $this->client();
+        $client->captureException($class);
+        $client->flush();
+
+        self::assertSame(['calls' => 0], (array) $this->transport->events()[0]['contexts']['exception']);
     }
 }

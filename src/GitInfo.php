@@ -45,7 +45,7 @@ final class GitInfo
      */
     public static function commit(string $projectRoot): ?string
     {
-        return Quiet::run(static fn(): ?string => self::readCommit($projectRoot));
+        return Host::ask(static fn(): ?string => Quiet::run(static fn(): ?string => self::readCommit($projectRoot)));
     }
 
     private static function readCommit(string $projectRoot): ?string
@@ -92,7 +92,7 @@ final class GitInfo
      */
     public static function repository(string $projectRoot): ?string
     {
-        return Quiet::run(static fn(): ?string => self::readRepository($projectRoot));
+        return Host::ask(static fn(): ?string => Quiet::run(static fn(): ?string => self::readRepository($projectRoot)));
     }
 
     private static function readRepository(string $projectRoot): ?string
@@ -195,8 +195,8 @@ final class GitInfo
 
     private static function env(string $name): ?string
     {
-        $value = getenv($name);
+        $value = trim((string) Host::env($name));
 
-        return is_string($value) && trim($value) !== '' ? trim($value) : null;
+        return $value === '' ? null : $value;
     }
 }

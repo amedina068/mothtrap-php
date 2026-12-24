@@ -82,7 +82,7 @@ final class HttpTransport implements TransportInterface
         ?LossLog $losses = null,
     ) {
         $this->losses = $losses ?? new LossLog($state, $logger, $options->host(), $options->isLongProcess());
-        $this->http = $http ?? (function_exists('curl_init') ? new CurlClient() : new StreamClient());
+        $this->http = $http ?? (CurlClient::isAvailable() ? new CurlClient() : new StreamClient());
     }
 
     public function endpoint(): string
@@ -308,6 +308,7 @@ final class HttpTransport implements TransportInterface
         $isMothtrap = is_array($json['items'] ?? null) && array_is_list($json['items']);
         if ($status === 422 || ($status >= 200 && $status < 300 && $isMothtrap)) {
             $this->answered += count($items);
+            $this->logRejection($status, $code, $message, is_array($json['items'] ?? null) ? $json['items'] : []);
         }
         $retryAfter = self::retryAfter($response->header('retry-after'), $code !== null ? SendState::MAX_WAIT_SECONDS : self::MAX_FOREIGN_RETRY_AFTER);
         match (true) {
@@ -354,6 +355,37 @@ final class HttpTransport implements TransportInterface
         }
 
         return $text;
+    }
+
+    /**
+     * Without a line in the log, a rejected event is lost and the app does not
+     * know it. A rate limit has its own line. For a deploy, the command shows
+     * the cause.
+     *
+     * @param  array<mixed>  $items
+     */
+    private function logRejection(int $status, ?string $code, ?string $message, array $items): void
+    {
+        $causes = [];
+        foreach ($items as $item) {
+            if (is_array($item) && ($item['status'] ?? null) === 'rejected') {
+                $error = is_array($item['error'] ?? null) ? $item['error'] : [];
+                $name = is_string($error['code'] ?? null) ? $error['code'] : 'rejected';
+                $causes[$name] ??= is_string($error['message'] ?? null) ? $error['message'] : null;
+            }
+        }
+        if ($causes === [] && $status === 422) {
+            $causes[$code ?? 'rejected'] = $message;
+        }
+        unset($causes['rate_limited']);
+        foreach ($this->canPause ? $causes : [] as $name => $text) {
+            $this->logger->setup(sprintf(
+                'The server %s rejected an event with %s%s. The SDK does not send it again.',
+                $this->options->host(),
+                $name,
+                $text !== null ? ' (' . rtrim($text, '.') . ')' : '',
+            ), 'rejected.' . $name);
+        }
     }
 
     private function turnOff(int $status, string $code, ?string $message): void

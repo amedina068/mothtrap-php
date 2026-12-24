@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Mothtrap\Event;
 
+use ErrorException;
 use Mothtrap\Options;
 use Mothtrap\Serializer;
 use Throwable;
@@ -36,7 +37,36 @@ final class StacktraceBuilder
      */
     public function fromThrowable(Throwable $throwable): array
     {
-        return $this->build($throwable->getFile(), $throwable->getLine(), $throwable->getTrace());
+        $trace = $throwable->getTrace();
+        if ($throwable instanceof ErrorException && $throwable->getSeverity() !== E_ERROR) {
+            $trace = self::withoutErrorHandler($throwable, $trace);
+        }
+
+        return $this->build($throwable->getFile(), $throwable->getLine(), $trace);
+    }
+
+    /**
+     * An error handler often changes a PHP warning into an ErrorException with
+     * the place of the warning. The trace then starts in the error handler,
+     * and the handler looks like the function that holds the warning. PHP
+     * called the handler at the place of the warning, so the builder removes
+     * the entries before and at this place.
+     *
+     * An ErrorException with the severity E_ERROR comes from the code of the
+     * app: PHP gives no E_ERROR to a handler, and it is the default severity.
+     *
+     * @param  array<int, array<string, mixed>>  $trace
+     * @return array<int, array<string, mixed>>
+     */
+    private static function withoutErrorHandler(ErrorException $exception, array $trace): array
+    {
+        foreach (array_values($trace) as $index => $entry) {
+            if (($entry['file'] ?? null) === $exception->getFile() && ($entry['line'] ?? null) === $exception->getLine()) {
+                return array_slice($trace, $index + 1);
+            }
+        }
+
+        return $trace;
     }
 
     /**

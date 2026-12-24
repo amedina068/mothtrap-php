@@ -51,6 +51,35 @@ final class ScrubberTest extends TestCase
         yield ['design', false];
         yield ['inside', false];
         yield ['footprint', false];
+        yield ['pass', true];
+        yield ['user_pass', true];
+        yield ['MAIL_PASS', true];
+        yield ['dbPass', true];
+        yield ['passphrase', true];
+        yield ['credential', true];
+        yield ['license_key', true];
+        yield ['encryption_key', true];
+        yield ['encryptionKey', true];
+        yield ['accessKey', true];
+        yield ['recovery_codes', true];
+        yield ['cvc', true];
+        yield ['card.cvc', true];
+        yield ['card[cvc]', true];
+        yield ['cardPin', true];
+        yield ['clave', true];
+        yield ['contraseña', true];
+        // Normal words that contain these words.
+        yield ['compass', false];
+        yield ['passenger', false];
+        yield ['pass_rate', false];
+        yield ['cvc_check', false];
+        yield ['bypass', false];
+        yield ['clave_producto', false];
+        yield ['card', false];
+        yield ['cardId', false];
+        yield ['salt', false];
+        yield ['statusCode', false];
+        yield ['cacheKey', false];
     }
 
     #[DataProvider('keys')]
@@ -117,6 +146,25 @@ final class ScrubberTest extends TestCase
         yield 'card' => ['card 4111 1111 1111 1111 end', 'card [Filtered] end'];
         yield 'command option' => ['mysqldump --user=app --password=hunter2 shop', 'mysqldump --user=app --password=[Filtered] shop'];
         yield 'command option with a key and a value' => ["x --token pwd = 'hunter2'", "x --token [Filtered] = '[Filtered]'"];
+        // The parts of each token are separate here, so a scanner of secrets does not stop a push.
+        yield 'aws key id' => ['key ' . 'AKIA' . 'IOSFODNN7EXAMPLE' . ' refused', 'key [Filtered] refused'];
+        yield 'stripe key' => ['Invalid API Key provided: ' . 'sk_' . 'live_' . 'a1B2c3D4e5F6g7H8', 'Invalid API Key provided: [Filtered]'];
+        yield 'stripe webhook secret' => ['no match for ' . 'whsec_' . 'a1B2c3D4e5F6g7H8', 'no match for [Filtered]'];
+        yield 'github token' => ['clone with ' . 'ghp_' . str_repeat('a1B2', 9) . ' failed', 'clone with [Filtered] failed'];
+        yield 'github fine-grained token' => ['github_' . 'pat_' . str_repeat('a1B2_', 9) . ' failed', '[Filtered] failed'];
+        yield 'slack token' => ['post with ' . 'xoxb-' . '123456789012-abcDEF123' . ' failed', 'post with [Filtered] failed'];
+        yield 'openai key' => ['Incorrect API key provided: ' . 'sk-' . 'proj-' . str_repeat('a1-B_', 5) . '.', 'Incorrect API key provided: [Filtered].'];
+        yield 'google key' => ['GET with ' . 'AIza' . str_repeat('a1-B_', 7) . ' failed', 'GET with [Filtered] failed'];
+        yield 'basic credentials' => ['sent Authorization: Basic ' . base64_encode('ana:hunter2'), 'sent Authorization: Basic [Filtered]'];
+        yield 'laravel key' => ['APP_KEY ' . 'base64:' . base64_encode(str_repeat('k', 32)) . ' is old', 'APP_KEY [Filtered] is old'];
+        yield 'private key' => ["cannot read -----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA0a1b\nc3d4==\n-----END RSA PRIVATE KEY----- in a.pem", 'cannot read [Filtered] in a.pem'];
+        yield 'private key that is cut' => ["cannot read -----BEGIN PRIVATE KEY-----\nMIIEpAIBAAKCAQEA0a1b\nc3d4", 'cannot read [Filtered]'];
+        yield 'private key in json' => ['cannot read -----BEGIN PRIVATE KEY-----\nMIIEpAIBAAKCAQEA0a1b\n-----END PRIVATE KEY-----\n.', 'cannot read [Filtered]\n.'];
+        yield 'password with a colon' => ['login with password: hunter2 failed', 'login with password: [Filtered] failed'];
+        yield 'token with a colon' => ['X-Token: 0a1b2c3d4e5f6a7b8c', 'X-Token: [Filtered]'];
+        yield 'php array' => ["['user' => 'ana', 'password' => 'hunter2']", "['user' => 'ana', 'password' => '[Filtered]']"];
+        yield 'xml element' => ['<user>ana</user><ns:password type="t">hunter2</ns:password>', '<user>ana</user><ns:password type="t">[Filtered]</ns:password>'];
+        yield 'email in a query' => ['GET /me?to=ana%40example.com&page=2 failed', 'GET /me?to=[Filtered]&page=2 failed'];
         yield 'plain text' => ['Order 42 failed at step 3: timeout', 'Order 42 failed at step 3: timeout'];
     }
 
@@ -124,6 +172,50 @@ final class ScrubberTest extends TestCase
     public function test_it_filters_secret_values_in_free_text(string $text, string $expected): void
     {
         self::assertSame($expected, (new Scrubber())->scrubText($text));
+    }
+
+    /**
+     * @return iterable<array{string}>
+     */
+    public static function normalTexts(): iterable
+    {
+        yield ['Basic authentication is required'];
+        yield ['Basic plan: 20 seats'];
+        yield ['The password: please enter a new one'];
+        yield ['Invalid password: too short'];
+        yield ['Unexpected token: name42 on line 7'];
+        yield ['secret: maximum 100 characters'];
+        yield ['The task-0123456789abcdef0123456789abcdef0123 failed'];
+        yield ['Order sk-1042 is late'];
+        yield ['risk_live_update and task_test_example123 ran'];
+        yield ['ASIAN MARKETS and AKIANE'];
+        yield ['Order 01JFW8Z6Q2M7V3K9T5R1X0Y4B8 not found'];
+        yield ['uuid 550e8400-e29b-41d4-a716-446655440000'];
+        yield ['sha 76c62c9f0a1b2c3d4e5f60718293a4b5c6d7e8f9'];
+        yield ['The text -----BEGIN PRIVATE KEY----- is not in the file key.pem'];
+        yield ['data:image/png;base64:abcd'];
+        yield ["['code' => 'E1', 'key' => 'id', 'session' => 'redis', 'auth' => 'basic']"];
+        yield ['<code>E1</code><key>id</key><td>secret</td>'];
+        yield ['width=50%40 discount'];
+        yield ['App\\Http\\Controllers\\PasswordController::store: line 42'];
+        yield ['Column password: varchar(255)'];
+        yield ['Call to undefined method App\\Models\\User::tokens2()'];
+    }
+
+    #[DataProvider('normalTexts')]
+    public function test_it_keeps_normal_words_and_ids(string $text): void
+    {
+        self::assertSame($text, (new Scrubber())->scrubText($text));
+    }
+
+    public function test_the_new_patterns_read_a_long_text_one_time(): void
+    {
+        $scrubber = new Scrubber();
+        $started = hrtime(true);
+        foreach (['-----BEGIN PRIVATE KEY----- ', 'a%40', 'password: a', "'password' => '", '<password>', 'basic YW5h ', 'sk-', 'password:' . str_repeat('a', 50)] as $piece) {
+            $scrubber->scrubText(str_repeat($piece, intdiv(200_000, strlen($piece))));
+        }
+        self::assertLessThan(3.0, (hrtime(true) - $started) / 1e9);
     }
 
     public function test_it_filters_token_like_path_parts_and_the_query_of_a_url(): void
@@ -183,8 +275,8 @@ final class ScrubberTest extends TestCase
             for ($length = mt_rand(1, 14); $length > 0; $length--) {
                 $text .= $pieces[mt_rand(0, $last)];
             }
-            if (str_contains($text, '--')) {
-                // Version 0.4.0 had no rule for command options.
+            if (str_contains($text, '--') || preg_match('/(?:password|pwd|token|key):/', $text) === 1) {
+                // Version 0.4.0 had no rule for command options and for "password: value".
                 continue;
             }
             $expected = ReferenceScrubber::scrubText($text, $scrubber);

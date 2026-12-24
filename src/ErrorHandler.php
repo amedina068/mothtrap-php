@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Mothtrap;
 
+use Closure;
 use ErrorException;
 use Throwable;
 
@@ -46,11 +47,52 @@ final class ErrorHandler
         }
         $handler = self::$instance = new self($client);
         $handler->reserved = str_repeat('x', self::RESERVED_BYTES);
-        $handler->previousExceptionHandler = set_exception_handler($handler->handleException(...));
-        $handler->previousErrorHandler = set_error_handler($handler->handleError(...), $client->options->errorTypes);
-        register_shutdown_function($handler->handleShutdown(...));
+        $handler->previousExceptionHandler = Host::ask(static fn(): ?callable => set_exception_handler($handler->handleException(...)));
+        Host::ask($handler->registerErrorHandler(...));
+        self::atShutdown($client, $handler->handleShutdown(...));
 
         return $handler;
+    }
+
+    /**
+     * PHP calls a handler only for the error types of its mask, and it does
+     * not tell the mask of the handler of the app. If the SDK stands in front
+     * of that handler, it can call it for an error that it did not ask for.
+     * Such a handler often throws, and the app stops. So the SDK leaves the
+     * handler of the app alone, unless the app gives the error types.
+     */
+    private function registerErrorHandler(): void
+    {
+        $options = $this->client->options;
+        if ($options->errorTypes === 0 || ! function_exists('restore_error_handler')) {
+            return;
+        }
+        $this->previousErrorHandler = set_error_handler($this->handleError(...), $options->errorTypes);
+        if ($this->previousErrorHandler !== null && ! $options->hasErrorTypes) {
+            $this->previousErrorHandler = null;
+            restore_error_handler();
+        }
+    }
+
+    /**
+     * @return array{type: int, message: string, file: string, line: int, trace?: array<int, array<string, mixed>>}|null
+     */
+    private static function lastError(): ?array
+    {
+        return Host::ask(static fn(): ?array => error_get_last());
+    }
+
+    /**
+     * @param  Closure(): void  $call
+     */
+    private static function atShutdown(Client $client, Closure $call): void
+    {
+        if (function_exists('register_shutdown_function')) {
+            register_shutdown_function($call);
+
+            return;
+        }
+        $client->logger()->setup('This host disables the PHP function register_shutdown_function(), so the SDK sends the last events of a process only when the app calls flush().');
     }
 
     /**
@@ -58,7 +100,7 @@ final class ErrorHandler
      */
     public static function registerFlush(Client $client): void
     {
-        register_shutdown_function(static function () use ($client): void {
+        self::atShutdown($client, static function () use ($client): void {
             // A second shutdown function runs after the shutdown functions of
             // the app, so the SDK sends after them.
             register_shutdown_function(static fn() => self::finish($client));
@@ -87,7 +129,7 @@ final class ErrorHandler
 
     public function handleError(int $level, string $message, string $file = '', int $line = 0): bool
     {
-        if ((error_reporting() & $level) !== 0) {
+        if ((Host::ask(static fn(): int => error_reporting(), 0) & $level) !== 0) {
             if (($this->client->options->captureErrorTypes & $level) !== 0) {
                 $exception = new ErrorException($message, 0, $level, $file, $line);
                 $this->client->captureException($exception, ['type' => 'php.error_handler', 'handled' => false], self::errorLevel($level));
@@ -101,7 +143,8 @@ final class ErrorHandler
             }
         }
         if ($this->previousErrorHandler !== null) {
-            return (bool) ($this->previousErrorHandler)($level, $message, $file, $line);
+            // For PHP, only false means that the handler did not handle the error.
+            return ($this->previousErrorHandler)($level, $message, $file, $line) !== false;
         }
 
         return false;
@@ -114,18 +157,20 @@ final class ErrorHandler
         if ($this->reserved !== null) {
             $this->reserved = null;
         }
-        $error = error_get_last();
+        $error = self::lastError();
         if ($error !== null && ($error['type'] & self::FATAL_TYPES) !== 0) {
             $isUncaught = str_starts_with($error['message'], 'Uncaught ');
             if (! ($this->rethrown && $isUncaught)) {
                 if (str_contains($error['message'], 'Allowed memory size')) {
-                    $this->raiseMemoryLimit();
+                    Host::ask($this->raiseMemoryLimit(...));
                 }
                 $this->client->captureEvent($this->client->eventFactory()->fromFatalError(
                     $error['message'],
                     $error['file'],
                     $error['line'],
                     $error['type'],
+                    // PHP 8.5 and later.
+                    $error['trace'] ?? [],
                 ));
             }
         }

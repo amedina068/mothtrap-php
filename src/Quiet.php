@@ -25,6 +25,9 @@ final class Quiet
      */
     public static function run(Closure $call, ?string &$warning = null): mixed
     {
+        if (! function_exists('set_error_handler') || ! function_exists('restore_error_handler')) {
+            return $call();
+        }
         set_error_handler(static function (int $type, string $message) use (&$warning): bool {
             $warning = $message;
 

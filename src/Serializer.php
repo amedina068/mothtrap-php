@@ -344,6 +344,30 @@ final class Serializer
     }
 
     /**
+     * The public properties that hold text, a number or a boolean. It runs no
+     * code of the object: no method, no getter and no property hook. A class
+     * with its own __debugInfo() hides data, so it gives nothing.
+     *
+     * @return array<string, bool|float|int|string>
+     */
+    public static function publicScalars(object $value): array
+    {
+        $facts = self::inspect($value);
+        $out = [];
+        foreach ($facts['private'] ? [] : get_mangled_object_vars($value) as $name => $item) {
+            // The extension xdebug adds xdebug_message, a trace in HTML.
+            if (is_scalar($item) && ! str_starts_with((string) $name, "\0") && ! isset($facts['hooked'][$name]) && $name !== 'xdebug_message') {
+                $out[self::cut((string) $name, 200)] = is_string($item) ? self::cut($item, self::MAX_STRING) : $item;
+            }
+            if (count($out) >= self::MAX_KEYS) {
+                break;
+            }
+        }
+
+        return $out;
+    }
+
+    /**
      * True for an object that tells with an interface that it makes its own
      * output. The interfaces of Laravel do not need to exist.
      */

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Mothtrap\Tests\Integration;
 
 use Mothtrap\Tests\Support\ReferenceServer;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -23,9 +24,9 @@ final class HandlersTest extends TestCase
      * @param  list<string>  $arguments
      * @return array{0: int, 1: string}
      */
-    private function runScript(string $script, string $memoryLimit = '64M', array $arguments = []): array
+    private function runScript(string $script, string $memoryLimit = '64M', array $arguments = [], string $disabled = ''): array
     {
-        $command = [PHP_BINARY, '-d', 'memory_limit=' . $memoryLimit, '-d', 'display_errors=stderr', __DIR__ . '/scripts/' . $script, ...$arguments];
+        $command = [PHP_BINARY, '-d', 'memory_limit=' . $memoryLimit, '-d', 'display_errors=stderr', '-d', 'disable_functions=' . $disabled, __DIR__ . '/scripts/' . $script, ...$arguments];
         $process = proc_open($command, [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, null, [
             'MOTHTRAP_URL' => ReferenceServer::url(),
             'MOTHTRAP_KEY' => ReferenceServer::SERVER_KEY,
@@ -36,6 +37,75 @@ final class HandlersTest extends TestCase
         $stderr = (string) stream_get_contents($pipes[2]);
 
         return [proc_close($process), $stdout . $stderr];
+    }
+
+    /**
+     * The functions of the SDK that read or change the host. Some hosts turn
+     * them off.
+     *
+     * @return iterable<string, array{0: string, 1?: bool}>
+     */
+    public static function disabledFunctions(): iterable
+    {
+        foreach ([
+            'getmypid', 'gethostname', 'php_uname', 'sys_get_temp_dir', 'getcwd', 'getenv', 'posix_geteuid',
+            'ini_get', 'ini_set', 'error_log', 'error_reporting', 'error_get_last', 'debug_backtrace', 'headers_sent',
+            'set_error_handler', 'restore_error_handler', 'set_exception_handler', 'session_status', 'session_write_close',
+            'curl_init', 'curl_exec', 'curl_setopt', 'curl_setopt_array', 'curl_getinfo', 'curl_error', 'curl_reset',
+            'gzencode', 'clearstatcache', 'is_dir', 'is_file', 'is_link', 'is_readable', 'realpath', 'lstat', 'filesize', 'filemtime', 'fileowner', 'fileperms',
+            'mkdir', 'touch', 'tempnam', 'rename', 'unlink', 'scandir', 'fopen', 'fread', 'fwrite', 'fclose', 'flock', 'file_get_contents',
+            'get_mangled_object_vars',
+        ] as $function) {
+            yield $function => [$function];
+        }
+        yield 'a shared host' => ['exec,shell_exec,proc_open,popen,curl_exec,getmypid,gethostname,php_uname,getenv,ini_set,ini_get,error_log,error_reporting,sys_get_temp_dir,posix_geteuid,set_time_limit'];
+        // With no way to send, the app continues and the events are lost.
+        yield 'no way to send' => ['curl_exec,stream_socket_client', false];
+        yield 'no shutdown function' => ['register_shutdown_function', false];
+    }
+
+    #[DataProvider('disabledFunctions')]
+    public function test_a_disabled_function_does_not_stop_the_app(string $functions, bool $arrives = true): void
+    {
+        [$code, $output] = $this->runScript('disabled-functions.php', arguments: [ReferenceServer::url(), ReferenceServer::SERVER_KEY], disabled: $functions);
+
+        self::assertStringContainsString("the app runs\n", $output);
+        self::assertStringNotContainsString('Fatal error', $output);
+        self::assertSame(0, $code, $output);
+        $messages = array_map(static fn(array $item): string => $item['data']['message']['formatted'] ?? $item['data']['exceptions'][0]['message'], ReferenceServer::events());
+        self::assertSame($arrives ? ['caught', 'a message'] : [], $messages, $output);
+    }
+
+    public function test_the_error_handler_of_the_app_gets_only_its_own_errors(): void
+    {
+        // Without its own error types, the SDK leaves an older handler alone.
+        [$code, $output] = $this->runScript('older-error-handler.php');
+        self::assertSame([0, "app: E_USER_WARNING\nthe app runs\n"], [$code, $output]);
+        self::assertSame([], ReferenceServer::events()[0]['data']['breadcrumbs'] ?? []);
+
+        // With the error types of the handler, both get the same errors.
+        ReferenceServer::reset();
+        [$code, $output] = $this->runScript('older-error-handler.php', arguments: ['same types']);
+        self::assertSame([0, "app: E_USER_WARNING\nthe app runs\n"], [$code, $output]);
+        self::assertStringContainsString('E_USER_WARNING: a user warning', ReferenceServer::events()[0]['data']['breadcrumbs'][0]['message'] ?? '');
+    }
+
+    public function test_error_types_0_installs_no_error_handler(): void
+    {
+        [$code, $output] = $this->runScript('error-types-0.php');
+
+        self::assertSame([0, "handler: none\n"], [$code, $output]);
+        self::assertSame([], ReferenceServer::events()[0]['data']['breadcrumbs'] ?? []);
+    }
+
+    public function test_a_fatal_error_has_the_trace_of_php_8_5(): void
+    {
+        [, $output] = $this->runScript('fatal-in-function.php');
+
+        $frames = ReferenceServer::events()[0]['data']['exceptions'][0]['frames'] ?? null;
+        self::assertIsArray($frames, $output);
+        $functions = array_map(static fn(array $frame): ?string => $frame['function'] ?? null, $frames);
+        self::assertSame(PHP_VERSION_ID >= 80500 ? ['Report::build', 'Report::run', null] : [null], $functions);
     }
 
     public function test_an_uncaught_exception_is_sent_and_php_still_prints_it(): void

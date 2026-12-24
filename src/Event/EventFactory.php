@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Mothtrap\Event;
 
+use Mothtrap\Host;
 use Mothtrap\Level;
 use Mothtrap\Options;
 use Mothtrap\Scrubber;
@@ -55,7 +56,7 @@ final class EventFactory
             $seen[$id] = true;
             $position = count($exceptions);
             $exception = [
-                'type' => $current::class,
+                'type' => Serializer::className($current),
                 'message' => Serializer::cut($current->getMessage(), 8192),
                 'frames' => $this->stacktrace->fromThrowable($current),
             ];
@@ -80,7 +81,10 @@ final class EventFactory
             $exceptions[0]['mechanism']['exception_id'] = 0;
         }
 
-        return $this->base($level) + ['exceptions' => $exceptions];
+        // For example the order id of an exception of the app.
+        $public = Host::ask(static fn(): array => Serializer::publicScalars($throwable), []);
+
+        return $this->base($level, $public === [] ? [] : ['exception' => $public]) + ['exceptions' => $exceptions];
     }
 
     /**
@@ -122,11 +126,12 @@ final class EventFactory
      * A fatal error that PHP found at shutdown (PROTOCOL.md: mechanism
      * php.shutdown, synthetic true).
      *
+     * @param  array<int, array<string, mixed>>  $trace  The trace of error_get_last(). PHP 8.5 and later give it for most fatal errors.
      * @return array<string, mixed>
      */
-    public function fromFatalError(string $message, string $file, int $line, int $type): array
+    public function fromFatalError(string $message, string $file, int $line, int $type, array $trace = []): array
     {
-        $frames = $this->stacktrace->build($file, $line, []);
+        $frames = $this->stacktrace->build($file, $line, $trace);
 
         return $this->base(Level::Fatal) + [
             'exceptions' => [[
@@ -236,9 +241,10 @@ final class EventFactory
     }
 
     /**
+     * @param  array<string, array<string, mixed>>  $contexts
      * @return array<string, mixed>
      */
-    private function base(Level $level): array
+    private function base(Level $level, array $contexts = []): array
     {
         $event = [
             'timestamp' => Time::format(microtime(true)),
@@ -257,8 +263,8 @@ final class EventFactory
         $event['environment'] = Serializer::cut($this->options->environment, 64);
         $event['contexts'] = [
             'runtime' => ['name' => 'php', 'version' => PHP_VERSION, 'sapi' => PHP_SAPI],
-            'os' => ['name' => PHP_OS_FAMILY, 'version' => php_uname('r')],
-        ];
+            'os' => array_filter(['name' => PHP_OS_FAMILY, 'version' => Host::ask(static fn(): string => php_uname('r'))]),
+        ] + $contexts;
 
         return $event;
     }

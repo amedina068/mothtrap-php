@@ -4,6 +4,33 @@ All notable changes to `mothtrap/mothtrap-php` (formerly `rustybar/rustybar-php`
 
 ## [Unreleased]
 
+### Changed
+
+- If the app installed its own error handler before `init()`, the SDK does not install one. PHP does not tell which error types the older handler wants. Before, the SDK called it for each type, and a handler that throws stopped the request. In such an app, a PHP warning makes no breadcrumb now. To use both handlers, set `error_types` to the types of your handler.
+- `error_types` with the value `0` installs no error handler.
+- The scrubber removes more secrets. The README section "Privacy defaults" has the full rules.
+  - Tokens in free text: AWS access key ids, Stripe, GitHub, Slack, OpenAI, Anthropic and Google keys, the `base64:` key of Laravel, private keys in PEM form, and `Basic` credentials.
+  - `password: x`, `'password' => 'x'` and `<password>x</password>` in free text, and an email address with `%40`.
+  - Keys with the words `passphrase`, `credential`, `encryption_key`, `license_key`, `recovery_code`, `contrase`, `pass`, `cvc` and `clave`, and keys in camel case, for example `accessKey`.
+- `captureEvent()` returns `null` for an event with no message and no exceptions, and logs one line. Before, it returned the id of an event that the server refused.
+
+### Added
+
+- The public properties of an exception with text, a number or a boolean are in the context `exception`. The SDK calls no method, no getter and no property hook.
+- With PHP 8.5 and later, a fatal error has its stack, but not when the memory limit is the cause.
+- The SDK logs one line for each cause when the server rejects an event.
+
+### Fixed
+
+- A PHP function that the host disables does not stop the app, for example `gethostname()`, `getmypid()`, `set_error_handler()` or `curl_exec()`. Before, `init()` could throw. If a cURL function is disabled, the SDK sends with streams.
+- A full buffer costs little time. Before, the SDK built each event, and then it dropped the event. The cost of one event is also lower.
+- An `ErrorException` of an error handler starts at the place of the PHP warning. Before, the frames of the error handler came first.
+- An older error handler that returns nothing handled the error, as PHP defines it. Before, PHP wrote its own warning too.
+- An exception of an anonymous class has a type with no file path, for example `RuntimeException@anonymous`.
+- `Client::reset()` inside `withScope()` does not throw a `TypeError`.
+- The scrubber reads the `fingerprint`, `message.template` and the source lines in `stacktrace` of a message.
+- The README examples for Docker use port 8080, the port of the server.
+
 ## [0.6.0] - 2026-12-23
 
 The serializer runs no code of the app. The README section "Objects in the data" has the result for each type of object. This release has breaking changes. It speaks protocol 1.3, as 0.5.0.

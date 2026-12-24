@@ -430,4 +430,46 @@ final class ClientTest extends TestCase
 
         self::assertStringContainsString('browser key', $logged[0]);
     }
+
+    public function test_a_reset_inside_with_scope_does_not_throw_and_leaves_no_data(): void
+    {
+        $client = $this->client();
+        $client->getScope()->setTag('base', 'old');
+        $result = $client->withScope(static function (Scope $scope) use ($client): string {
+            $scope->setTag('inner', 'x');
+            $client->reset();
+
+            return 'done';
+        });
+        $client->captureMessage('after');
+
+        self::assertSame('done', $result);
+        self::assertArrayNotHasKey('tags', $this->onlyEvent($client));
+    }
+
+    public function test_with_scope_goes_back_to_its_own_scope_after_a_push_with_no_pop(): void
+    {
+        $client = $this->client();
+        $client->getScope()->setTag('base', 'yes');
+        $client->withScope(static function () use ($client): void {
+            $client->pushScope()->setTag('inner', 'x');
+        });
+        $client->captureMessage('after');
+
+        self::assertSame(['base' => 'yes'], (array) $this->onlyEvent($client)['tags']);
+    }
+
+    public function test_an_event_with_no_message_and_no_exceptions_gets_no_id(): void
+    {
+        $logged = [];
+        $client = $this->client(['logger' => static function (string $line) use (&$logged): void {
+            $logged[] = $line;
+        }]);
+
+        self::assertNull($client->captureEvent([]));
+        self::assertNull($client->captureEvent(['level' => 'error', 'exceptions' => []]));
+        self::assertSame(0, $client->pending());
+        self::assertCount(1, $logged);
+        self::assertStringContainsString('no message and no exceptions', $logged[0]);
+    }
 }

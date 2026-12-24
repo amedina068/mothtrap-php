@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Mothtrap\Transport;
 
+use Mothtrap\Host;
 use Mothtrap\Quiet;
 use Mothtrap\Time;
 use RuntimeException;
@@ -43,7 +44,7 @@ final class FileStateStore implements AtomicStateStoreInterface
      */
     public function __construct(?string $parent = null)
     {
-        $this->parent = rtrim($parent ?? sys_get_temp_dir(), '/\\');
+        $this->parent = rtrim($parent ?? Host::temporaryFolder(), '/\\');
     }
 
     public function get(string $key): mixed

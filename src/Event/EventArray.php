@@ -47,7 +47,8 @@ final class EventArray
     }
 
     /**
-     * Changes each frame of each exception.
+     * Changes each frame of each exception, and each frame of the stack of a
+     * message.
      *
      * @param  array<mixed>  $event
      * @param  Closure(array<mixed>): array<mixed>  $change
@@ -55,6 +56,8 @@ final class EventArray
      */
     public static function mapFrames(array $event, Closure $change): array
     {
+        $event = self::mapKey($event, 'stacktrace', static fn(array $stacktrace): array => self::mapEach($stacktrace, 'frames', $change));
+
         return self::mapEach($event, 'exceptions', static fn(array $exception): array => self::mapEach($exception, 'frames', $change));
     }
 

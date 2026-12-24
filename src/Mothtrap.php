@@ -32,14 +32,19 @@ final class Mothtrap
         } catch (Throwable $error) {
             $logger = SdkLogger::withoutClient(is_callable($options['logger'] ?? null) ? $options['logger'] : null);
             $logger->error('init failed, so the SDK is off: ' . $error->getMessage());
-            $client = new Client(new Options(['enabled' => false]));
+            // Each value that the options read from the host has a value here.
+            $client = new Client(new Options(['enabled' => false, 'url' => null, 'key' => null, 'environment' => null, 'release' => null]));
         }
         self::$client = $client;
         if ($client->options->enabled) {
-            if ($client->options->registerErrorHandlers) {
-                ErrorHandler::register($client);
-            } else {
-                ErrorHandler::registerFlush($client);
+            try {
+                if ($client->options->registerErrorHandlers) {
+                    ErrorHandler::register($client);
+                } else {
+                    ErrorHandler::registerFlush($client);
+                }
+            } catch (Throwable $error) {
+                $client->logger()->error('The SDK could not register its PHP handlers: ' . $error->getMessage());
             }
         }
 
