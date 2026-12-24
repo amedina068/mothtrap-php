@@ -4,6 +4,8 @@ All notable changes to `mothtrap/mothtrap-php` (formerly `rustybar/rustybar-php`
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-23
+
 The serializer runs no code of the app. The README section "Objects in the data" has the result for each type of object. This release has breaking changes. It speaks protocol 1.3, as 0.5.0.
 
 ### Breaking changes
