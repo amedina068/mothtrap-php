@@ -10,7 +10,6 @@ use Mothtrap\Http\HttpClientInterface;
 use Mothtrap\Http\HttpResponse;
 use Mothtrap\Http\NetworkException;
 use Mothtrap\Options;
-use Mothtrap\Tests\Fixtures\CountingCollection;
 use Mothtrap\Tests\Support\BrokenStateStore;
 use Mothtrap\Tests\Support\CountingStateStore;
 use Mothtrap\Tests\Support\FakeHttpClient;
@@ -378,12 +377,16 @@ final class OutagePauseTest extends TestCase
     {
         $client = $this->client(['mode' => 'worker', 'max_buffer_items' => 1]);
         $stop($client);
-        $collection = new CountingCollection(['a']);
-        $client->getScope()->setExtra('items', $collection);
+        $built = 0;
+        $client->addEventProcessor(static function (array $event) use (&$built): array {
+            $built++;
+
+            return $event;
+        });
 
         self::assertNull($client->captureMessage('x'));
         self::assertNull($client->captureException(new \RuntimeException('x')));
-        self::assertSame(0, $collection->serialized);
+        self::assertSame(0, $built);
         self::assertSame(['event' => 2], $client->state()->dropped());
     }
 

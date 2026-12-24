@@ -4,6 +4,33 @@ All notable changes to `mothtrap/mothtrap-php` (formerly `rustybar/rustybar-php`
 
 ## [Unreleased]
 
+The serializer runs no code of the app. The README section "Objects in the data" has the result for each type of object. This release has breaking changes. It speaks protocol 1.3, as 0.5.0.
+
+### Breaking changes
+
+- An object with the interface `JsonSerializable`, `Arrayable` or `Jsonable` becomes its class name, for example a DTO, a `JsonResource`, a `Fluent` or a `MessageBag`. Before, the event had the result of `jsonSerialize()`, or of `toArray()` for an object in a collection. If the event needs the data, give the array to the SDK, for example `$dto->toArray()`. Models, collections, paginators, UUID and ULID objects and a Laravel `Stringable` still give their data.
+- A model in a collection gives its attributes, as the database has them. Before, it gave the result of `toArray()`, with the accessors, the casts and the loaded relations.
+- An attribute of a model with an accessor gives `[Accessor]`. An attribute with a cast class of the app gives `[Cast]`, and an attribute with an `encrypted` cast gives `[Encrypted]`. The accessor or the cast can hide the value of the database, and the SDK does not run it.
+- A paginator gives its items. Before, it also gave the page numbers and the URLs.
+- A model, a collection or a paginator that hides data with its own code becomes its class name, for example a model with its own `toArray()` or `getHidden()`. The README section "Objects in the data" has the list of the methods.
+- An object of a class with its own `__debugInfo()` becomes its class name. Before, the event had its public properties, also the ones that `__debugInfo()` hides.
+- A `LazyCollection` becomes its class name. Before, the SDK read its rows.
+- A property with a `get` hook is not in the event.
+- `Serializer::safely()` is removed. The serializer is always in that mode.
+
+### Added
+
+- The key rules of the scrubber apply to JSON text in the data, for example a JSON column of a model. Before, only `"key": "text"` in this text was filtered, and not a number, a list or an object.
+- The scrubber filters the value of a command option with a sensitive name, for example `--password=x` and `--token x`. A sentence about an option stays, for example `The --token option is required`.
+
+### Fixed
+
+- A breadcrumb or an event with an object runs no query. Before, the SDK called `jsonSerialize()`, `count()` or the iterator of the object. With Laravel, `Log::debug('x', ['orders' => $orders])` ran the accessors and the queries of each model, also in a healthy request. A `LazyCollection` read the full table.
+- An exception in a message placeholder, for example `Import failed: {e}`, gives its class and its message. Before, the message had the full stack trace.
+- A lazy object of PHP 8.4 does not start.
+- The rule of `$visible` applies to an Eloquent model. Before, only `$hidden` applied.
+- If `__toString()` of an object in a message placeholder throws, the SDK sends the event with the class name of the object. Before, the event was lost.
+
 ## [0.5.0] - 2026-12-23
 
 A Mothtrap server that is down or slow does not make the app slow. The SDK obeys the outage rules of the protocol tag `protocol-v1.3.2`. The README section "When Mothtrap is down" describes them. This release has breaking changes. It speaks protocol 1.3, as 0.4.0.

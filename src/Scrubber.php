@@ -18,6 +18,7 @@ namespace Mothtrap;
  *
  * - More key words: SDK_WORDS, PART_WORDS and KEY_WORDS.
  * - Value patterns for free text (VALUE_PATTERNS and the key=value rule).
+ * - The values of command options with a sensitive name (CommandLine).
  * - Token-like parts of a URL path.
  */
 final class Scrubber
@@ -232,8 +233,8 @@ final class Scrubber
 
     /**
      * Applies the text rules to free text, for example an exception message:
-     * the value patterns, the key=value rule, the email rule and the card
-     * rule.
+     * the value patterns, the key=value rule, the rule for command options, the
+     * email rule and the card rule.
      */
     public function scrubText(string $text): string
     {
@@ -246,12 +247,13 @@ final class Scrubber
 
     /**
      * Applies the key rules to the keys and the text rules to the strings,
-     * at all depths.
+     * at all depths. A string with JSON text, for example a JSON column of a
+     * model, also gets the key rules on its keys.
      */
     public function scrubDeep(mixed $value): mixed
     {
         if (is_string($value)) {
-            return $this->scrubText($value);
+            return $this->scrubText(self::isJsonLike($value) ? $this->filterJsonKeys($value) : $value);
         }
         if (! is_array($value)) {
             return $value;
@@ -310,9 +312,10 @@ final class Scrubber
     }
 
     /**
-     * Applies the key rules to JSON text that does not parse. Each
+     * Applies the key rules to JSON text, also when it does not parse. Each
      * "key": value with a sensitive key gets "key": "[Filtered]". The value
-     * can end at the end of the text. This is filter_json_keys of the server.
+     * can end at the end of the text. This is filter_json_keys of the server,
+     * with one more rule: a string that has JSON text gets the same rules.
      */
     public function filterJsonKeys(string $text): string
     {
@@ -321,14 +324,19 @@ final class Scrubber
         $copied = 0;
         $index = 0;
         while ($index < $length) {
-            if ($text[$index] !== '"') {
-                $index++;
-
-                continue;
+            $index = strpos($text, '"', $index);
+            if ($index === false) {
+                break;
             }
             $keyEnd = self::jsonStringEnd($text, $index);
             $colon = self::skipSpace($text, $keyEnd);
             if (($text[$colon] ?? '') !== ':') {
+                $string = substr($text, $index, $keyEnd - $index);
+                $filtered = $this->filterJsonString($string);
+                if ($filtered !== $string) {
+                    $out .= substr($text, $copied, $index - $copied) . $filtered;
+                    $copied = $keyEnd;
+                }
                 $index = $keyEnd;
 
                 continue;
@@ -350,6 +358,45 @@ final class Scrubber
         return $copied === 0 ? $text : $out . substr($text, $copied);
     }
 
+    /**
+     * Filters the JSON text in one JSON string. The string has its quotes, but
+     * the last one is absent when the text is cut.
+     */
+    private function filterJsonString(string $string): string
+    {
+        // JSON text with a key has quotes, and they have a backslash here.
+        if (! str_contains($string, '\\')) {
+            return $string;
+        }
+        $body = substr($string, 1, -1);
+        $closed = strlen($string) > 1 && str_ends_with($string, '"') && (strlen($body) - strlen(rtrim($body, '\\'))) % 2 === 0;
+        $text = $closed ? json_decode($string) : null;
+        if (! is_string($text)) {
+            // PHP cannot decode a string that is cut. Another \u sequence stays,
+            // and filterJsonKeys() decodes it when it is in a key.
+            $text = strtr($closed ? $body : substr($string, 1), ['\\\\' => '\\', '\"' => '"', '\u0022' => '"', '\/' => '/', '\n' => "\n", '\r' => "\r", '\t' => "\t"]);
+        }
+        if (! self::isJsonLike($text)) {
+            return $string;
+        }
+        $filtered = $this->filterJsonKeys($text);
+        if ($filtered === $text) {
+            return $string;
+        }
+        $json = (string) json_encode($filtered, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+
+        return $closed ? $json : substr($json, 0, -1);
+    }
+
+    /**
+     * True for text that starts as a JSON object, a JSON array or a JSON
+     * string. JSON text that the app encoded two times is a JSON string.
+     */
+    private static function isJsonLike(string $text): bool
+    {
+        return in_array($text[strspn($text, " \t\n\r")] ?? '', ['{', '[', '"'], true);
+    }
+
     private function scrubValues(string $text): string
     {
         foreach (array_keys(self::VALUE_PATTERNS) as $index => $pattern) {
@@ -363,6 +410,9 @@ final class Scrubber
         }
         if (strpbrk($text, '=:') !== false) {
             $text = $this->scrubKeyValues($text);
+        }
+        if (str_contains($text, '--')) {
+            $text = (new CommandLine($this))->filter($text);
         }
         if (str_contains($text, '@')) {
             $text = preg_replace(self::EMAIL_PATTERN, self::FILTERED, $text) ?? self::NOT_SCRUBBED;
@@ -418,13 +468,11 @@ final class Scrubber
         $length = strlen($text);
         $index = $start + 1;
         while ($index < $length) {
-            if ($text[$index] === '\\') {
-                $index += 2;
-            } elseif ($text[$index] === '"') {
+            $index += strcspn($text, '\\"', $index);
+            if (($text[$index] ?? '') === '"') {
                 return $index + 1;
-            } else {
-                $index++;
             }
+            $index += 2;
         }
 
         return $length;

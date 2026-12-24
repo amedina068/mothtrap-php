@@ -410,9 +410,7 @@ final class Client
     {
         $this->busy = true;
         try {
-            $event = self::isShutdown($event)
-                ? Serializer::safely(fn(): ?array => $this->prepare($event, $hint))
-                : $this->prepare($event, $hint);
+            $event = $this->prepare($event, $hint);
             if ($event === null) {
                 return null;
             }
@@ -430,23 +428,6 @@ final class Client
         } finally {
             $this->busy = false;
         }
-    }
-
-    /**
-     * True for a fatal error at shutdown (mechanism php.shutdown). Then the
-     * serializer runs no code of the app (audit P8).
-     *
-     * @param  array<mixed>  $event
-     */
-    private static function isShutdown(array $event): bool
-    {
-        foreach (is_array($event['exceptions'] ?? null) ? $event['exceptions'] : [] as $exception) {
-            if (is_array($exception) && is_array($exception['mechanism'] ?? null) && ($exception['mechanism']['type'] ?? null) === 'php.shutdown') {
-                return true;
-            }
-        }
-
-        return false;
     }
 
     /**

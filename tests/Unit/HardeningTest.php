@@ -4,12 +4,13 @@ declare(strict_types=1);
 
 namespace Mothtrap\Tests\Unit;
 
+use Illuminate\Support\Collection;
 use Mothtrap\Client;
 use Mothtrap\Http\HttpResponse;
 use Mothtrap\Options;
 use Mothtrap\Release;
-use Mothtrap\Serializer;
-use Mothtrap\Tests\Fixtures\CountingCollection;
+use Mothtrap\Tests\Fixtures\AppObject;
+use Mothtrap\Tests\Fixtures\Order;
 use Mothtrap\Tests\Support\FakeHttpClient;
 use Mothtrap\Transport\HttpTransport;
 use Mothtrap\Transport\MemoryStateStore;
@@ -71,40 +72,21 @@ final class HardeningTest extends TestCase
         ]));
     }
 
-    public function test_p8_a_large_collection_is_not_serialized_in_full(): void
-    {
-        $collection = new CountingCollection(array_map('strval', range(1, 3000)));
-
-        $value = Serializer::value($collection);
-
-        self::assertSame(0, $collection->serialized);
-        self::assertIsArray($value);
-        self::assertCount(Serializer::MAX_KEYS + 1, $value);
-        self::assertSame('[2900 more items]', $value[Serializer::MAX_KEYS]);
-    }
-
-    public function test_p8_a_small_collection_still_uses_json_serialize(): void
-    {
-        $collection = new CountingCollection(['a', 'b']);
-
-        self::assertSame(['a', 'b'], Serializer::value($collection));
-        self::assertSame(1, $collection->serialized);
-    }
-
-    public function test_p8_the_shutdown_path_runs_no_json_serialize(): void
+    public function test_p8_the_shutdown_path_runs_no_code_of_the_app(): void
     {
         $transport = new MemoryTransport();
         $client = $this->client([], $transport);
-        $collection = new CountingCollection(['a']);
+        AppObject::$calls = [];
+        $collection = new Collection([Order::of(['id' => 7])]);
         $client->configureScope(static fn($scope) => $scope->setExtra('items', $collection));
 
         $client->captureEvent($client->eventFactory()->fromFatalError('Allowed memory size exhausted', __FILE__, __LINE__, E_ERROR));
         $client->captureException(new \RuntimeException('after'), ['type' => 'php.shutdown', 'handled' => false, 'synthetic' => true]);
         $client->flush();
 
-        self::assertSame(0, $collection->serialized);
+        self::assertSame([], AppObject::$calls);
         self::assertCount(2, $transport->events());
-        self::assertSame('[' . CountingCollection::class . ']', $transport->events()[0]['extra']['items']);
+        self::assertSame([['__class' => Order::class, 'id' => 7]], $transport->events()[0]['extra']['items']);
     }
 
     public function test_p9_a_breadcrumb_keeps_no_live_object(): void

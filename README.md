@@ -259,23 +259,68 @@ The scrubber has these rules in addition to the default PII rules of the server:
 
 - More key words. A key that contains `signature`, `jwt`, `bearer`, `sessid` or `dsn` is sensitive. `sig`, `otp`, `pin` and `sid` must be a whole part of the key, for example `otp_code`. `code` and `key` must be the whole key or its last part, for example `user[code]`. So `status_code` and `cache_key` stay.
 - Value patterns for free text. These values become `[Filtered]`: an email address, a `Bearer` token, a JSON Web Token, a Mothtrap key (`mts_`, `mtp_`, `rbs_` or `rbp_`), a bcrypt or Argon2 hash, the password in `scheme://user:password@host`, and the value of `key=value` or `"key": "value"` with a sensitive key.
+- Command options. The value of an option with a sensitive name becomes `[Filtered]`, for example `--password=x`, `--token x` and `'--api-key' 'x'`. The SDK does not find a secret in an argument with no name, or in a short option such as `-px`.
 - The free text is the exception messages, `message.formatted`, `message.params`, the breadcrumb messages, the tag values, the transaction, the request body, the query values, the headers, the cookies, `extra`, the contexts, `user.data`, the data of a breadcrumb and the source lines of the frames.
 - PCRE can stop at one of its limits, for example `pcre.backtrack_limit`. Then the whole text becomes `[Filtered: the SDK could not scrub this text]`.
 - A placeholder with a sensitive name, for example `{password}`, gets `[Filtered]` in place of its value.
 - A nested query parameter keeps its key name in the PHP form, for example `user[password]`.
 - The `Referer` and `Origin` headers, the request URL and the URL of a breadcrumb get the URL rules. A part of the URL path becomes `[Filtered]` when it looks like a token: 32 or more letters, digits, `-` and `_`, with a digit, and not a UUID. A shorter token in the path stays. If your routes have short tokens in the path, remove them in `before_send`.
 - A JSON request body that does not parse gets the key rules on its keys, as on the server.
+- A string in the data that starts as JSON text also gets the key rules on its keys, for example a JSON column of a model. The rules apply to JSON text that is cut, and to JSON text in a JSON string.
 
 ## What the SDK sends
 
 - A frame has the function that holds its line. The throw frame has the function that threw. The oldest frame (the main script) has no function.
 - PHP 8.4 puts the file of a closure into its name. The SDK makes that path relative to the project root, so a new deploy folder does not change the name.
 - The serializer stops at depth 5, at 1,024 characters for each string and at 100 keys for each array. An event is at most 1 MiB.
-- The serializer reads an Eloquent model through its attributes, with no hidden attribute. It does not call `toArray()`, so no accessor or relation runs a query.
-- A `Countable` object with more than 100 items gives its first 100 items. The serializer does not call its `jsonSerialize()`.
-- For a fatal error at shutdown, the serializer calls no method of the objects of the app. It reads only their public properties.
+- The serializer reads the data that an object already has in memory. It runs no code of the object, reads no iterator and starts no lazy object. So a log line or an event runs no query, and a generator or a cursor does not move. The next section shows the result for each type.
 - A breadcrumb keeps a serialized copy of its data, not the live objects.
 - A capture inside `before_send`, an event processor or a log handler of the SDK is dropped. So the capture does not recurse.
+
+### Objects in the data
+
+| Object | What the event has |
+|---|---|
+| An Eloquent model | Its attributes, as the database has them, with the rules of `$hidden` and `$visible`. No relation. A value with an accessor or a cast class becomes a marker. |
+| A Laravel collection or paginator | Its first 100 items |
+| A model, a collection or a paginator that hides data with its own code. The list is under this table. | The class name |
+| An object of a class with its own `__debugInfo()` | The class name |
+| A `LazyCollection`, a generator or a cursor | The class name |
+| A UUID or ULID object of `ramsey/uuid` or `symfony/uid`, and a Laravel `Stringable` | Its text. A subclass in your app gives the class name. |
+| Any other object with the interface `JsonSerializable`, or with `Arrayable` or `Jsonable` of Laravel, for example a DTO, a `JsonResource` or a `Fluent` | The class name, also when the object has public properties |
+| A date | The date in RFC 3339 |
+| An enum | Its value, or its name when it has no value |
+| An exception | Its class and its message |
+| Any other object | Its first 100 public properties, with no property that has a `get` hook |
+
+If your class, its parent in your app or a trait has its own version of one of these methods, the event has only the class name:
+
+- Model: `getHidden()`, `getVisible()`, `getAttributes()`, `getArrayableAttributes()`, `getArrayableItems()`, `attributesToArray()`, `toArray()`, `toJson()`, `jsonSerialize()`, `getCasts()`, `getMutatedAttributes()`, `castAttribute()`, `mutateAttribute()`, `mutateAttributeForArray()`, `addDateAttributesToArray()`, `addCastAttributesToArray()` or `addMutatedAttributesToArray()`.
+- Collection or paginator: `all()`, `toArray()`, `toJson()` or `jsonSerialize()`.
+
+The SDK does not run these methods, so it cannot know which data they remove. This rule also applies to the classes of other packages, for example a trait that changes `attributesToArray()`.
+
+The SDK also does not run an accessor or a cast. If the app can change or hide a value of a model, the event has a marker and not the value of the database:
+
+| Marker | The attribute has |
+|---|---|
+| `[Accessor]` | A method `getNameAttribute()`, or a method with the return type `Attribute`. The SDK cannot know if this method has only a `set` function. |
+| `[Cast]` | A cast class of the app or of a package. An enum gives its value. If the app did not load the enum yet, the event has `[Cast]`, because the SDK loads no file of the app. |
+| `[Encrypted]` | An `encrypted` cast, `AsEncryptedCollection` or `AsEncryptedArrayObject` |
+
+Any other cast, for example `array` or `datetime`, gives the value of the database. If the event needs the value of an accessor, put it in the data, for example `['total' => $order->total]`.
+
+CAUTION: If a class has its own `toArray()` but none of these interfaces, the event has all its public properties. If `toArray()` hides a property, add one of the interfaces to the class, or make the property private.
+
+The SDK does not call `jsonSerialize()`, `toArray()` or `toJson()`, because these methods can run a query. If the event needs the data of a DTO, give the array to the SDK and not the object:
+
+```php
+Mothtrap::setExtra('order', $dto->toArray());
+```
+
+If the DTO has no `toArray()`, use `$dto->jsonSerialize()`. This code runs at each call, also when the SDK does not send the event.
+
+If a message has a placeholder, for example `Order {id} failed`, the SDK calls `__toString()` of the object for `{id}`. It does not do this for a model, a collection or a paginator. For an exception, the message gets its class and its message, with no stack trace.
 
 ## When Mothtrap is down
 
@@ -424,7 +469,7 @@ scripts/fetch-protocol.sh
 |---|---|
 | Tests | `vendor/bin/phpunit` |
 | Format | `vendor/bin/pint --test` |
-| Static analysis (level max) | `vendor/bin/phpstan analyse` |
+| Static analysis (level max), with PHP 8.4 or later | `vendor/bin/phpstan analyse` |
 | Version and CHANGELOG | `php scripts/check-version.php` |
 | Contract suite | `node .mothtrap-protocol/contract/runner/run.mjs --root .` |
 
