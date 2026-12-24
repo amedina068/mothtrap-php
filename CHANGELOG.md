@@ -4,6 +4,31 @@ All notable changes to `mothtrap/mothtrap-php` (formerly `rustybar/rustybar-php`
 
 ## [Unreleased]
 
+### Changed
+
+- The context `exception` has the code of an exception, when it is not 0, and the SQLSTATE of a database error. If the app sets a context with this name, the values of the app win.
+- A field of the user that the protocol does not know goes to `user.data`. Before, it disappeared. The names of a person, for example `first_name` and `profile.name`, need `send_user_name`. An IP address, for example `last_login_ip`, needs `send_user_ip`. A phone number, an address and a birth date become `[Filtered]`, unless `scrub_allow` has the name. The rules know English and Spanish names. The key rules of the scrubber apply to these fields also with `scrub` set to `false`.
+- In the `data` that the app gives in the user, `email`, `name`, `username` and the IP address need the options `send_user_email`, `send_user_name` and `send_user_ip`. Before, only the same fields of `user` did.
+- `send_exception_properties` never sends a property with the word `config`, `request`, `req`, `response`, `resp`, `headers`, `body`, `content`, `doc`, `history`, `args` or `kwargs` in its name, for example `responseBody`. `request_id` and `responseStatus` stay.
+- `ignore_exceptions` also applies to the exception that `captureEvent()` gets as its second argument.
+- The SDK reads `MOTHTRAP_ENABLED` when the option `enabled` is not set.
+- The scrubber keeps `author`, `author_id`, `token_count`, `session_minutes`, `boarding_pass`, `country[code]`, `sort[key]` and similar names. An array and its JSON text have the same rules. The README section "Privacy defaults" has the full list.
+- The scrubber filters `DBPass`, `access_code`, `security_code`, `verification_code`, `passcode`, `pass_code`, `pass_word`, `pass_phrase`, `otpcode`, `cc_number`, `cvc_check` and `cvc_code`. It also filters names with no separator, for example `accesskey` and `cardnumber`, and names with a number at the end, for example `pin2`.
+- The SDK scrubs a long text before it cuts the text. Before, a cut in the middle of a secret hid the secret from the scrubber.
+- The scrubber removes the password of a URL with escaped slashes, for example `https:\/\/user:password@host` in JSON text.
+- In a request body that is JSON, the scrubber also filters a card that is a number, a secret or an email that is a key, and a private key in several strings.
+- The scrubber keeps a UUID. Before, about 1 of 500 UUIDs had digits that pass the check of a card number, and these digits became `[Filtered]`.
+- The scrubber keeps the rules of a form in a source line, for example `'password' => 'required'`.
+- If a log message has one of these names with a value, its text changes, and Mothtrap can make a new issue one time.
+
+### Added
+
+- The options `ignore_messages`, `ignore_transactions`, `ignore_loggers` and `min_level`. The README section "Choose what to report" describes them.
+- The option `debug` (`MOTHTRAP_DEBUG`). It writes one log line for each event that does not go out, with the cause.
+- The option `scrub_allow`: key names that the scrubber keeps. The rules for the values still apply.
+- The option `tags`: tags for all events. `Client::reset()` keeps them.
+- `Scope::getLevel()`.
+
 ## [0.7.0] - 2026-12-24
 
 ### Changed

@@ -24,6 +24,7 @@ final class Breadcrumb
         Level $level = Level::Info,
         array $data = [],
         ?float $timestamp = null,
+        ?Scrubber $scrubber = null,
     ): array {
         $crumb = [
             'timestamp' => Time::format($timestamp ?? microtime(true)),
@@ -32,7 +33,7 @@ final class Breadcrumb
             'level' => $level->value,
         ];
         if ($message !== '') {
-            $crumb['message'] = Serializer::cut($message, 8192);
+            $crumb['message'] = Serializer::cut($message, 8192, $scrubber);
         }
         if ($data !== []) {
             $crumb['data'] = $data;

@@ -10,8 +10,14 @@ use Mothtrap\Http\NetworkException;
 use Mothtrap\Mothtrap;
 use Mothtrap\Tests\Support\CountingStateStore;
 use Mothtrap\Tests\Support\FakeHttpClient;
+use Mothtrap\Time;
 
 require __DIR__ . '/../../../vendor/autoload.php';
+
+// The time stands still in a request. If not, a busy computer can make one call
+// of the state store slower than its limit, and then the SDK keeps no line.
+$now = microtime(true);
+Time::useClock(static fn(): float => $now);
 
 $answer = is_string($_GET['answer'] ?? null) ? $_GET['answer'] : '';
 $http = new FakeHttpClient();

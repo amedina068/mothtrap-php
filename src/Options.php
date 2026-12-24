@@ -26,6 +26,26 @@ final class Options implements \JsonSerializable
         'Referer', 'User-Agent', 'X-Request-Id', 'X-Forwarded-For',
     ];
 
+    /**
+     * The names of all the options.
+     *
+     * @internal
+     */
+    public const NAMES = [
+        'url', 'key', 'enabled', 'environment', 'release', 'dist', 'server_name', 'sample_rate',
+        'before_send', 'before_breadcrumb', 'ignore_exceptions', 'ignore_messages', 'ignore_transactions',
+        'ignore_loggers', 'min_level', 'tags', 'debug', 'max_breadcrumbs',
+        'send_user_email', 'send_user_ip', 'in_app_include', 'in_app_exclude', 'context_lines',
+        'include_frame_vars', 'attach_stacktrace', 'request_body', 'request_headers', 'timeout',
+        'connect_timeout', 'mode', 'outage_pause', 'max_buffer_items', 'max_buffer_bytes',
+        // These two have no effect: PHP never retries. They stay valid until version 1.0.0.
+        'max_retries', 'max_retry_wait',
+        'compress', 'project_root',
+        'scrub', 'scrub_fields', 'scrub_allow', 'register_error_handlers', 'error_types', 'capture_error_types',
+        'flush_after_response', 'transport', 'http_client', 'state_store', 'logger', 'sdk',
+        'send_user_name', 'send_exception_properties', 'collect_request',
+    ];
+
     public const REQUEST_BODY_POLICIES = ['never', 'small', 'always'];
 
     public const MODES = ['auto', 'request', 'worker'];
@@ -59,6 +79,23 @@ final class Options implements \JsonSerializable
 
     /** @var list<class-string> */
     public readonly array $ignoreExceptions;
+
+    /** @internal */
+    public readonly Patterns $ignoreMessages;
+
+    /** @internal */
+    public readonly Patterns $ignoreTransactions;
+
+    /** @internal */
+    public readonly Patterns $ignoreLoggers;
+
+    public readonly ?Level $minLevel;
+
+    /** @var array<string, string> The tags of all events. */
+    public readonly array $tags;
+
+    /** True writes one log line for each event that does not go out. */
+    public readonly bool $debug;
 
     public readonly int $maxBreadcrumbs;
 
@@ -113,6 +150,9 @@ final class Options implements \JsonSerializable
     /** @var list<string> */
     public readonly array $scrubFields;
 
+    /** @var list<string> */
+    public readonly array $scrubAllow;
+
     public readonly bool $registerErrorHandlers;
 
     public readonly int $errorTypes;
@@ -145,24 +185,21 @@ final class Options implements \JsonSerializable
     public readonly array $deprecatedEnv;
 
     /**
+     * The values that the options cannot use. Each one costs one log line,
+     * and the other options stay in effect.
+     *
+     * @internal
+     *
+     * @var list<string>
+     */
+    public readonly array $problems;
+
+    /**
      * @param  array<string, mixed>  $options
      */
     public function __construct(#[\SensitiveParameter] array $options = [])
     {
-        $known = [
-            'url', 'key', 'enabled', 'environment', 'release', 'dist', 'server_name', 'sample_rate',
-            'before_send', 'before_breadcrumb', 'ignore_exceptions', 'max_breadcrumbs',
-            'send_user_email', 'send_user_ip', 'in_app_include', 'in_app_exclude', 'context_lines',
-            'include_frame_vars', 'attach_stacktrace', 'request_body', 'request_headers', 'timeout',
-            'connect_timeout', 'mode', 'outage_pause', 'max_buffer_items', 'max_buffer_bytes',
-            // These two have no effect: PHP never retries. They stay valid until version 1.0.0.
-            'max_retries', 'max_retry_wait',
-            'compress', 'project_root',
-            'scrub', 'scrub_fields', 'register_error_handlers', 'error_types', 'capture_error_types',
-            'flush_after_response', 'transport', 'http_client', 'state_store', 'logger', 'sdk',
-            'send_user_name', 'send_exception_properties', 'collect_request',
-        ];
-        $unknown = array_diff(array_keys($options), $known);
+        $unknown = array_diff(array_keys($options), self::NAMES);
         if ($unknown !== []) {
             throw new InvalidArgumentException('Unknown Mothtrap options: ' . implode(', ', $unknown) . '.');
         }
@@ -170,7 +207,8 @@ final class Options implements \JsonSerializable
         $deprecated = [];
         $this->url = self::optionalString($options, 'url', self::fromEnv($options, 'url', 'URL', $deprecated));
         $this->key = self::optionalString($options, 'key', self::fromEnv($options, 'key', 'KEY', $deprecated));
-        $this->enabled = self::bool($options, 'enabled', true);
+        $this->enabled = self::bool($options, 'enabled', self::bool(['enabled' => Host::env('MOTHTRAP_ENABLED')], 'enabled', true));
+        $this->debug = self::bool($options, 'debug', self::bool(['debug' => Host::env('MOTHTRAP_DEBUG')], 'debug', false));
         $this->environment = self::optionalString($options, 'environment', self::fromEnv($options, 'environment', 'ENVIRONMENT', $deprecated)) ?? 'production';
         $this->projectRoot = self::optionalString($options, 'project_root', self::guessProjectRoot());
         if (array_key_exists('release', $options)) {
@@ -190,6 +228,13 @@ final class Options implements \JsonSerializable
         /** @var list<class-string> $ignore */
         $ignore = self::stringList($options, 'ignore_exceptions');
         $this->ignoreExceptions = $ignore;
+        $problems = [];
+        $this->ignoreMessages = Patterns::read('ignore_messages', $options['ignore_messages'] ?? null, false, $problems);
+        $this->ignoreTransactions = Patterns::read('ignore_transactions', $options['ignore_transactions'] ?? null, true, $problems);
+        $this->ignoreLoggers = Patterns::read('ignore_loggers', $options['ignore_loggers'] ?? null, true, $problems);
+        $this->minLevel = self::level($options['min_level'] ?? null, $problems);
+        $this->tags = self::tags($options['tags'] ?? null, $problems);
+        $this->problems = $problems;
         $this->maxBreadcrumbs = max(0, min(100, self::int($options, 'max_breadcrumbs', 50)));
         $this->sendUserEmail = self::bool($options, 'send_user_email', false);
         $this->sendUserIp = self::bool($options, 'send_user_ip', false);
@@ -220,6 +265,7 @@ final class Options implements \JsonSerializable
         $this->compress = self::bool($options, 'compress', true);
         $this->scrub = self::bool($options, 'scrub', true);
         $this->scrubFields = self::stringList($options, 'scrub_fields');
+        $this->scrubAllow = self::stringList($options, 'scrub_allow');
         $this->registerErrorHandlers = self::bool($options, 'register_error_handlers', true);
         $this->errorTypes = self::int($options, 'error_types', E_ALL);
         $this->captureErrorTypes = self::int($options, 'capture_error_types', 0);
@@ -553,6 +599,52 @@ final class Options implements \JsonSerializable
         }
 
         return $out;
+    }
+
+    /**
+     * @param  list<string>  $problems
+     */
+    private static function level(mixed $value, array &$problems): ?Level
+    {
+        if ($value === null || $value === '' || $value instanceof Level) {
+            return $value === '' ? null : $value;
+        }
+        $name = is_string($value) ? strtolower(trim($value)) : '';
+        if (Level::tryFrom($name) === null && ! in_array($name, ['notice', 'alert', 'emergency'], true)) {
+            $problems[] = 'The option min_level must be debug, info, warning, error, critical or fatal, so it has no effect.';
+
+            return null;
+        }
+
+        return Level::fromLogLevel($name);
+    }
+
+    /**
+     * @param  list<string>  $problems
+     * @return array<string, string>
+     */
+    private static function tags(mixed $value, array &$problems): array
+    {
+        if ($value !== null && ! is_array($value)) {
+            $problems[] = 'The option tags must be an array of names and values, so it has no effect.';
+        }
+        $tags = [];
+        $position = 0;
+        foreach (is_array($value) ? $value : [] as $name => $tag) {
+            $position++;
+            // For example an environment variable that is not set.
+            if ($tag === null) {
+                continue;
+            }
+            $name = (string) $name;
+            if (! is_scalar($tag) || $name === '' || strlen($name) > 64) {
+                $problems[] = "Tag {$position} of the option tags must have a name of 1 to 64 characters, and a text, a number or a boolean as its value. The SDK ignores this tag.";
+            } else {
+                $tags[$name] = is_bool($tag) ? ($tag ? 'true' : 'false') : (string) $tag;
+            }
+        }
+
+        return $tags;
     }
 
     /**

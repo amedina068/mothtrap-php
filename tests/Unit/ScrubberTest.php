@@ -72,7 +72,13 @@ final class ScrubberTest extends TestCase
         yield ['compass', false];
         yield ['passenger', false];
         yield ['pass_rate', false];
-        yield ['cvc_check', false];
+        foreach (['cvc_check', 'cvc_code', 'cvcCode', 'card.cvc_check', 'passcode', 'user_passcode', 'devicePasscode', 'pass_code', 'passCode', 'pass-code',
+            'login[pass_code]', 'otpcode', 'user_otpcode', 'cc_number', 'ccNumber', 'cc[number]', 'payment.cc_number'] as $key) {
+            yield [$key, true];
+        }
+        foreach (['compass_code', 'acc_number', 'accNumber', 'pass_rate', 'pass_count', 'cc_type', 'cc', 'number', 'zip_code'] as $key) {
+            yield [$key, false];
+        }
         yield ['bypass', false];
         yield ['clave_producto', false];
         yield ['card', false];
@@ -80,6 +86,193 @@ final class ScrubberTest extends TestCase
         yield ['salt', false];
         yield ['statusCode', false];
         yield ['cacheKey', false];
+        // An acronym before a word is its own part.
+        yield ['DBPass', true];
+        yield ['DBPASS', true];
+        yield ['SMTPPass', true];
+        yield ['APIKey', true];
+        yield ['userOTPCode', true];
+        // Usual words that contain a word of the rules.
+        foreach (['author', 'Author', 'authors', 'author_id', 'authorId', 'co_author', 'book[author]', 'authored_by', 'authority',
+            'token_count', 'tokenCount', 'usage.token_count', 'usage[token_count]', 'session_minutes', 'sessionMinutes', 'session_lifetime',
+            'country_code', 'currency_code', 'postal_code', 'error_code', 'country[code]', 'currency.code', 'billing_country[code]', 'errors.code',
+            'boarding_pass', 'boardingPass', 'sort_key', 'sort[key]', 'cache.key'] as $key) {
+            yield [$key, false];
+        }
+        foreach (['authorization', 'Proxy-Authorization', 'authorisation', 'auth_token', 'auth', 'oauth', 'authorize_url', 'authenticated', 'author_token', 'author[password]',
+            'authorizacion', 'authorizacion_id', 'authorizor', 'authorizador', 'authorisor', 'authorizable', 'authoriz', 'AUTHORIZACION', 'author_ization', 'author-ized', 'AUTHOR_IS', 'authorIzador',
+            'oauth_author', 'access_code', 'accessCode', 'security_code', 'verification_code', 'otp_code', 'session_id', 'session', 'token', 'tokens', 'auth_token_count',
+            'csrf_token_count', 'token_counter', 'token_count_secret', 'coupon[code]', 'sort_pass', 'api.key', 'boarding_password'] as $key) {
+            yield [$key, true];
+        }
+    }
+
+    public function test_the_parent_tells_if_a_code_or_a_key_is_a_usual_word(): void
+    {
+        self::assertSame([
+            'country' => ['code' => 'MX'],
+            'errors' => [['code' => 'E1']],
+            'sort' => ['key' => 'name'],
+            'coupon' => ['code' => '[Filtered]'],
+            'code' => '[Filtered]',
+        ], (new Scrubber())->scrubDeep([
+            'country' => ['code' => 'MX'],
+            'errors' => [['code' => 'E1']],
+            'sort' => ['key' => 'name'],
+            'coupon' => ['code' => 'SAVE'],
+            'code' => 'abc',
+        ]));
+        self::assertSame(['country' => ['code' => '[Filtered]']], (new Scrubber(['code']))->scrubDeep(['country' => ['code' => 'MX']]));
+    }
+
+    /**
+     * @return iterable<string, array{array<mixed>}>
+     */
+    public static function parents(): iterable
+    {
+        yield 'objects and lists' => [['country' => ['code' => 'MX'], 'errors' => [['code' => 'E1'], ['code' => 'E2']], 'sort' => ['key' => 'name'], 'coupon' => ['code' => 'S1'], 'code' => 'S2']];
+        yield 'after the end of an object' => [['country' => ['x' => ['y' => 1], 'code' => 'MX'], 'code' => 'S1', 'user' => ['country' => ['code' => 'MX'], 'code' => 'S2']]];
+        yield 'lists in lists' => [['errors' => [[['code' => 'E1']], ['a' => [['code' => 'S1']]], ['code' => 'E2']]]];
+        yield 'numbers as keys' => [['errors' => ['7' => ['code' => 'E1'], '07' => ['code' => 'S1'], '-0' => ['code' => 'S2'], '-3' => ['code' => 'E3']]]];
+        yield 'a value before the object' => [['country' => 'x', 'a' => ['code' => 'S1'], 'status' => null, 'b' => [['code' => 'S2']]]];
+        yield 'json text in a value' => [['country' => '{"code":"MX"}', 'coupon' => '{"code":"S1"}', 'errors' => ['[{"code":"E1"}]']]];
+        yield 'a list at the top' => [[['country' => ['code' => 'MX']], ['code' => 'S1']]];
+        yield 'signs in the values' => [['country' => ['name' => 'a}]{["', 'code' => 'MX'], 'x' => ['v' => '}', 'code' => 'S1']]];
+        yield 'camel case and other keys' => [['lastException' => ['Code' => 'E1', 'password' => 'S1'], 'cache' => ['key' => 'k1', 'code' => 'S2']]];
+    }
+
+    /**
+     * @param  array<mixed>  $data
+     */
+    #[DataProvider('parents')]
+    public function test_an_array_and_its_json_text_give_the_same_result(array $data): void
+    {
+        $scrubber = new Scrubber();
+        $clean = $scrubber->scrubDeep($data);
+        self::assertDoesNotMatchRegularExpression('/S[12]/', (string) json_encode($clean));
+        foreach ([0, JSON_PRETTY_PRINT, JSON_HEX_QUOT, JSON_UNESCAPED_SLASHES] as $flags) {
+            $json = (string) json_encode($data, $flags);
+            foreach ([$scrubber->scrubDeep($json), $scrubber->scrubBody($json), $scrubber->filterJsonKeys($json), json_decode((string) $scrubber->scrubDeep((string) json_encode($json)))] as $text) {
+                self::assertIsString($text);
+                self::assertStringNotContainsString("\0", $text);
+                self::assertSame($clean, json_decode($text, true));
+            }
+            // The JSON text has a parent when it is the value of a key.
+            self::assertSame($scrubber->scrubDeep(['error' => ['x' => 1] + $data])['error']['code'] ?? null, json_decode($scrubber->scrubDeep(['error' => json_encode(['x' => 1] + $data)])['error'], true)['code'] ?? null);
+            // The end of a cut text has the same rules.
+            self::assertDoesNotMatchRegularExpression('/S[12]/', $scrubber->scrubBody(substr($json, 0, -1)));
+        }
+    }
+
+    public function test_the_parent_rule_reads_a_json_text_one_time(): void
+    {
+        $scrubber = new Scrubber();
+        $row = '{"country":{"code":"MX"},"coupon":{"code":"S1"},"errors":[[{"code":"E1"}]],"n":[1,2,3]},';
+        foreach ([$row, '[', '{"country":', ']', '{"a":[', '{}[]'] as $part) {
+            $times = [];
+            foreach ([250_000, 1_000_000] as $bytes) {
+                $text = '[' . str_repeat($part, intdiv($bytes, strlen($part)));
+                $best = INF;
+                for ($i = 0; $i < 3; $i++) {
+                    $start = hrtime(true);
+                    $scrubber->filterJsonKeys($text);
+                    $best = min($best, (hrtime(true) - $start) / 1e9);
+                }
+                $times[] = $best;
+            }
+            self::assertLessThan(1.5, $times[1], $part);
+            // Four times the text costs about four times the time.
+            self::assertLessThan(10 * $times[0] + 0.01, $times[1], $part);
+        }
+    }
+
+    /**
+     * @return iterable<string, array{string, string}>
+     */
+    public static function escapedUrls(): iterable
+    {
+        yield 'escaped one time' => ['see https:\/\/bob:pw@host\/a', 'see https:\/\/bob:[Filtered]@host\/a'];
+        yield 'escaped two times' => ['https:\\\\\/\\\\\/bob:pw@host', 'https:\\\\\/\\\\\/bob:[Filtered]@host'];
+        yield 'in JSON' => ['{"a":"redis:\/\/:pw@host:6379","b":1}', '{"a":"redis:\/\/:[Filtered]@host:6379","b":1}'];
+        yield 'no password' => ['{"a":"https:\/\/host:8080\/x","b":"C:\\\\dir"}', '{"a":"https:\/\/host:8080\/x","b":"C:\\\\dir"}'];
+    }
+
+    #[DataProvider('escapedUrls')]
+    public function test_the_password_of_a_url_with_escaped_slashes_is_removed(string $text, string $expected): void
+    {
+        self::assertSame($expected, (new Scrubber())->scrubText($text));
+        self::assertSame(['x' => $expected], (new Scrubber())->scrubDeep(['x' => $text]));
+    }
+
+    public function test_the_password_of_a_url_in_nested_json_is_removed(): void
+    {
+        $json = (string) json_encode(['url' => 'https://bob:PRIVATE@host/a']);
+        foreach (range(1, 3) as $ignored) {
+            foreach ([new Scrubber(), new Scrubber(allowed: ['url', 'token'])] as $scrubber) {
+                self::assertStringNotContainsString('PRIVATE', (string) json_encode($scrubber->scrubDeep(['a' => $json])));
+                self::assertStringNotContainsString('PRIVATE', $scrubber->scrubBody($json));
+            }
+            $json = (string) json_encode(['url' => $json]);
+        }
+    }
+
+    public function test_the_rule_for_escaped_urls_is_linear(): void
+    {
+        $scrubber = new Scrubber();
+        foreach (['https:\/\/', 'a:\/\/b:', 'https:\/\/bob:pw@host ', ':' . str_repeat('\\', 400), '\\', 'a'] as $part) {
+            $times = [];
+            foreach ([250_000, 1_000_000] as $bytes) {
+                $text = 'x:\/\/b' . str_repeat($part, intdiv($bytes, strlen($part)));
+                $best = INF;
+                for ($i = 0; $i < 3; $i++) {
+                    $start = hrtime(true);
+                    $scrubber->scrubText($text);
+                    $best = min($best, (hrtime(true) - $start) / 1e9);
+                }
+                $times[] = $best;
+            }
+            // Four times the text costs about four times the time.
+            self::assertLessThan(10 * $times[0] + 0.01, $times[1], substr($part, 0, 20));
+        }
+    }
+
+    public function test_the_app_can_allow_a_key(): void
+    {
+        $scrubber = new Scrubber(allowed: ['code', 'Session-ID', 'auth_token', 'Authorization']);
+
+        foreach (['code', 'CODE', 'session_id', 'sessionId', 'authToken', 'auth-token'] as $key) {
+            self::assertFalse($scrubber->isSensitive($key), $key);
+        }
+        // It is an exact name, not a part of a name.
+        foreach (['session', 'my_auth_token', 'user[code]', 'access_code'] as $key) {
+            self::assertTrue($scrubber->isSensitive($key), $key);
+        }
+        self::assertSame(['session' => '[Filtered]', 'code' => 'MX'], $scrubber->scrubDeep(['session' => ['code' => 'x'], 'code' => 'MX']));
+        self::assertSame('code=MX&token=[Filtered]', $scrubber->scrubQueryString('code=MX&token=x'));
+        self::assertSame('{"code": "MX", "token": "[Filtered]"}', $scrubber->scrubDeep('{"code": "MX", "token": "x"}'));
+        self::assertSame("['auth_token' => 'x1', 'token' => '[Filtered]']", $scrubber->scrubText("['auth_token' => 'x1', 'token' => 'x']"));
+        self::assertSame('auth_token: 0a1b2c3d4e5f6a7b8c', $scrubber->scrubText('auth_token: 0a1b2c3d4e5f6a7b8c'));
+        self::assertSame('run --auth-token x --token [Filtered]', $scrubber->scrubText('run --auth-token x --token x'));
+    }
+
+    public function test_an_allowed_key_keeps_the_rules_for_the_values(): void
+    {
+        $scrubber = new Scrubber(allowed: ['token']);
+        $values = [
+            '4111 1111 1111 1111', 'Bearer abc.DEF-123_xyz', 'ghp_' . str_repeat('a1B2', 9),
+            "-----BEGIN PRIVATE KEY-----\nMIIEpAIBAAKCAQEA0a1b\n-----END PRIVATE KEY-----",
+        ];
+        foreach ($values as $value) {
+            self::assertStringContainsString('[Filtered]', $scrubber->scrubDeep(['token' => $value])['token']);
+        }
+        self::assertSame(['token' => 'redis://app:[Filtered]@cache'], $scrubber->scrubDeep(['token' => 'redis://app:s3cret@cache']));
+        self::assertSame(['token' => ['password' => '[Filtered]']], $scrubber->scrubDeep(['token' => ['password' => 'x']]));
+    }
+
+    public function test_scrub_fields_wins_over_scrub_allow(): void
+    {
+        self::assertTrue((new Scrubber(['tenant', 'code'], ['tenant', 'code', 'token']))->isSensitive('tenant'));
+        self::assertTrue((new Scrubber(['code'], ['code']))->isSensitive('code'));
     }
 
     #[DataProvider('keys')]
@@ -163,6 +356,7 @@ final class ScrubberTest extends TestCase
         yield 'password with a colon' => ['login with password: hunter2 failed', 'login with password: [Filtered] failed'];
         yield 'token with a colon' => ['X-Token: 0a1b2c3d4e5f6a7b8c', 'X-Token: [Filtered]'];
         yield 'php array' => ["['user' => 'ana', 'password' => 'hunter2']", "['user' => 'ana', 'password' => '[Filtered]']"];
+        yield 'php array that starts as a rule' => ["['password' => 'required1']", "['password' => '[Filtered]']"];
         yield 'xml element' => ['<user>ana</user><ns:password type="t">hunter2</ns:password>', '<user>ana</user><ns:password type="t">[Filtered]</ns:password>'];
         yield 'email in a query' => ['GET /me?to=ana%40example.com&page=2 failed', 'GET /me?to=[Filtered]&page=2 failed'];
         yield 'plain text' => ['Order 42 failed at step 3: timeout', 'Order 42 failed at step 3: timeout'];
@@ -199,6 +393,9 @@ final class ScrubberTest extends TestCase
         yield ['width=50%40 discount'];
         yield ['App\\Http\\Controllers\\PasswordController::store: line 42'];
         yield ['Column password: varchar(255)'];
+        yield ["['password' => 'required', 'new_password' => 'required|string|min:8|confirmed', 'token' => 'nullable']"];
+        yield ["['password' => 'hashed', 'secret' => 'encrypted']"];
+        yield ["['password' => 'required_with:email|between:8,64']"];
         yield ['Call to undefined method App\\Models\\User::tokens2()'];
     }
 
@@ -371,6 +568,15 @@ final class ScrubberTest extends TestCase
         ];
 
         self::assertSame($texts, (new Scrubber())->scrubDeep($texts));
+    }
+
+    public function test_a_rule_of_a_form_is_no_secret_only_with_an_arrow(): void
+    {
+        $scrubber = new Scrubber();
+
+        self::assertSame("'password' => 'required|min:8'", $scrubber->scrubText("'password' => 'required|min:8'"));
+        self::assertSame('<password>[Filtered]</password>', $scrubber->scrubText('<password>required</password>'));
+        self::assertSame("'password' => '[Filtered]'", $scrubber->scrubText("'password' => 'required|hunter2'"));
     }
 
     public function test_hostile_json_text_costs_little_time(): void

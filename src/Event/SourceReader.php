@@ -6,6 +6,7 @@ namespace Mothtrap\Event;
 
 use Mothtrap\Host;
 use Mothtrap\Quiet;
+use Mothtrap\Scrubber;
 use Mothtrap\Serializer;
 
 /**
@@ -19,6 +20,8 @@ final class SourceReader
 
     /** @var array<string, list<string>|null> */
     private array $cache = [];
+
+    public function __construct(private readonly ?Scrubber $scrubber = null) {}
 
     /**
      * @return array{pre?: list<string>, line?: string, post?: list<string>}|null
@@ -70,7 +73,7 @@ final class SourceReader
         }), false);
 
         return $this->cache[$path] = $content === false ? null : array_map(
-            static fn(string $text): string => Serializer::cut(rtrim($text, "\r"), 1024),
+            fn(string $text): string => Serializer::cut(rtrim($text, "\r"), 1024, $this->scrubber),
             explode("\n", $content),
         );
     }

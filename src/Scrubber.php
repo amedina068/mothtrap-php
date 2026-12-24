@@ -17,6 +17,7 @@ namespace Mothtrap;
  * and P4). README.md, "Privacy defaults", lists them:
  *
  * - More key words: SDK_WORDS, PART_WORDS and KEY_WORDS.
+ * - Usual words that are not sensitive: NORMAL_WORDS and NORMAL_PARENTS.
  * - Value patterns for free text (VALUE_PATTERNS and the key=value rule).
  * - The values of command options with a sensitive name (CommandLine).
  * - Token-like parts of a URL path.
@@ -33,6 +34,15 @@ final class Scrubber
 
     private const MAX_CACHED_KEYS = 1000;
 
+    /** The parents that filterJson() remembers. json_decode() has the same limit. */
+    private const MAX_JSON_DEPTH = 512;
+
+    /**
+     * Goes before a key that filterJson() keeps because of its parent. So the
+     * text rules, which do not know the parent, do not read the key.
+     */
+    private const KEPT = "\0";
+
     /** The words of the server. A key that contains one of them is sensitive. */
     public const DEFAULT_WORDS = [
         'password', 'passwd', 'pwd', 'secret', 'token', 'api_key', 'apikey', 'access_key',
@@ -43,27 +53,67 @@ final class Scrubber
     /** The words of the SDK only. A key that contains one of them is sensitive. */
     public const SDK_WORDS = [
         'signature', 'jwt', 'bearer', 'sessid', 'dsn', 'passphrase', 'credential',
-        'encryption_key', 'license_key', 'recovery_code', 'contrase',
+        'encryption_key', 'license_key', 'recovery_code', 'access_code', 'security_code',
+        'verification_code', 'contrase', 'passcode', 'otpcode',
+        'accesskey', 'privatekey', 'encryptionkey', 'licensekey', 'creditcard', 'cardnumber',
+        'accesscode', 'securitycode', 'verificationcode', 'recoverycode',
     ];
+
+    /**
+     * Usual words that contain a word of the rules: "author", but not
+     * "authorize" or "author_ization", and a number of tokens or of session
+     * minutes. The other parts of the key still obey the rules, for example
+     * "author_token", "authorssn" and "authorspin".
+     */
+    private const NORMAL_WORDS = '~author(?![_\s-]?i[sz])(?:(?:s|ed|ing|ity|ship)(?:(?![a-z])|(?=(?:sig|otp|pin|sid|cvcs?|cc_?number|(?:db)?pass)\d*(?![a-z]))))?'
+        . '|(?:token|session)s?_?(?:count|limit|lifetime|minutes|seconds)(?=\]|$)~D';
 
     /**
      * Short words. They match only a whole part of the key. The parts are
      * split at "_", ".", "[" and "]". So "otp_code" matches and "footprint"
-     * does not.
+     * does not. A part can end with a number, for example "pin2".
      */
-    public const PART_WORDS = ['sig', 'otp', 'pin', 'sid'];
+    public const PART_WORDS = ['sig', 'otp', 'pin', 'sid', 'cvc', 'cvcs', 'ccnumber'];
 
     /**
      * Short words that match only the last part of the key, split as for
-     * PART_WORDS. So "db_pass" matches, and "pass_rate" and "cvc_check" do not.
+     * PART_WORDS. So "db_pass" matches, and "pass_rate" does not.
+     * "boarding_pass" does not match.
      */
-    public const LAST_PART_WORDS = ['pass', 'cvc'];
+    public const LAST_PART_WORDS = ['pass', 'dbpass'];
+
+    /**
+     * Two parts, one after the other. So "cc_number" and "cc[number]" match, and
+     * "acc_number" and "compass_code" do not.
+     */
+    private const PART_PAIRS = '~_(?:pass_(?:code|word|phrase)|cc_number)s?\d*_~';
+
+    /**
+     * scrubStart() reads this many more characters than the cut keeps. A secret
+     * can have its end there.
+     */
+    private const CUT_MARGIN = 1024;
+
+    /**
+     * A name and a quoted value with no end. The groups are: the text before
+     * the value, the name and the value.
+     */
+    private const OPEN_VALUE = '~((?<![A-Za-z0-9_.\-\[\]])["\']?([A-Za-z_][A-Za-z0-9_.\-\[\]]*+)["\']?\s*+(?:=>|[=:])\s*+)("(?:[^"\\\\]++|\\\\.)*+\\\\?|\'(?:[^\'\\\\]++|\\\\.)*+\\\\?)$~sD';
 
     /**
      * Very common words. They match only the whole key or its last part
      * after "." or "[". So "user[code]" matches and "status_code" does not.
      */
     public const KEY_WORDS = ['code', 'key', 'clave'];
+
+    /**
+     * With one of these words before it, a word of KEY_WORDS is not sensitive,
+     * for example "country[code]", "sort.key", and "code" inside "errors".
+     */
+    private const NORMAL_PARENTS = [
+        'code' => ['country', 'countries', 'currency', 'currencies', 'postal', 'zip', 'error', 'errors', 'status', 'exception'],
+        'key' => ['sort', 'cache'],
+    ];
 
     /**
      * The words of a password or a token. The names in KEY_WORDS and names
@@ -82,6 +132,8 @@ final class Scrubber
     public const VALUE_PATTERNS = [
         // The password in the user info of a URL: scheme://user:password@host.
         '~\b([a-z][a-z0-9+.\-]*://[^\s/:@]*):[^\s/@]+@~i' => '$1:' . self::FILTERED . '@',
+        // The same password when JSON escaped the slashes one or more times.
+        '~(?<=[a-z0-9+.\-])(:\\\\++/\\\\++/[^\s/:@"]*+):[^\s/@]++@~i' => '$1:' . self::FILTERED . '@',
         // A Mothtrap key: mts_ and mtp_, or rbs_ and rbp_ from before the rename.
         '~\b(?:mt|rb)[sp]_[0-9a-f]{32}\b~' => self::FILTERED,
         // A JSON Web Token: two base64url parts that start with {" and a signature.
@@ -125,7 +177,7 @@ final class Scrubber
      * A search for this text is much faster than the pattern.
      */
     private const VALUE_NEEDLES = [
-        '://', '_', 'eyJ', 'bearer', '$2', '$argon2', 'IA', 'k_', 'whsec_', 'gh', 'github_pat_',
+        '://', ':\\', '_', 'eyJ', 'bearer', '$2', '$argon2', 'IA', 'k_', 'whsec_', 'gh', 'github_pat_',
         'xox', 'xapp-', 'sk-', 'AIza', 'base64:', 'PRIVATE KEY',
     ];
 
@@ -161,8 +213,22 @@ final class Scrubber
     private const KEY_VALUE_PATTERN = '~(?<![A-Za-z0-9_.\-\[\]])(["\']?)([A-Za-z_][A-Za-z0-9_.\-\[\]]*+)\1'
         . '(?:(\s*+[=:]\s*+)("(?:[^"\\\\]++|\\\\.)*+"|\'(?:[^\'\\\\]++|\\\\.)*+\')|(=)([^\s&,;\'"()<>{}\[\]]++))~';
 
+    /**
+     * The rules of a form and the casts of a model, for example
+     * 'password' => 'required|min:8'. The source lines of a frame have them.
+     */
+    private const FIELD_RULE = '(?:required|nullable|sometimes|bail|present|filled|string|confirmed|current_password|hashed|encrypted|integer|numeric|array|boolean'
+        . '|(?:min|max|size|digits|between|digits_between):[\d,]{1,12}|(?:required_(?:if|unless|with|without)|same|different|exists|unique):[a-z_.,]{1,64})';
+
+    private const FIELD_RULES = '~^' . self::FIELD_RULE . '(?:\|' . self::FIELD_RULE . ')*+$~D';
+
+    private const UUID_PATTERN = '~(?<![0-9a-z])([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})(?![0-9a-z])~i';
+
     /** @var list<string> */
-    private array $words;
+    private array $extraWords;
+
+    /** @var array<string, true> The names of scrub_allow, with no "-" and "_". */
+    private array $allowed;
 
     /** @var list<string> */
     private array $strongWords;
@@ -180,12 +246,18 @@ final class Scrubber
 
     /**
      * @param  list<string>  $extraWords  More words of the app.
+     * @param  list<string>  $allowed  The keys that the default key rules do not filter. The text rules still apply to their values.
      */
-    public function __construct(array $extraWords = [])
+    public function __construct(array $extraWords = [], array $allowed = [])
     {
-        $extraWords = array_map(self::normalizeKey(...), $extraWords);
-        $this->words = array_values(array_unique([...self::DEFAULT_WORDS, ...self::SDK_WORDS, ...$extraWords]));
-        $this->strongWords = array_values(array_filter(array_unique([...self::STRONG_WORDS, ...$extraWords]), static fn(string $word): bool => $word !== ''));
+        $this->extraWords = array_map(self::normalizeKey(...), $extraWords);
+        $this->allowed = array_fill_keys(array_map(self::exactName(...), $allowed), true);
+        $this->strongWords = array_values(array_filter(array_unique([...self::STRONG_WORDS, ...$this->extraWords]), static fn(string $word): bool => $word !== ''));
+    }
+
+    private static function exactName(string $key): string
+    {
+        return str_replace(['-', '_'], '', strtolower($key));
     }
 
     public static function normalizeKey(string $key): string
@@ -193,7 +265,22 @@ final class Scrubber
         return str_replace(['-', ' '], '_', strtolower($key));
     }
 
-    public function isSensitive(string $key): bool
+    /**
+     * @param  string  $parent  The key of the object that has this key.
+     */
+    public function isSensitive(string $key, string $parent = ''): bool
+    {
+        return $this->isSensitiveKey($key) && ($parent === '' || ! self::isNormalIn($parent, strtolower($key)) || $this->isExtra($key));
+    }
+
+    private static function isNormalIn(string $parent, string $key): bool
+    {
+        $words = self::NORMAL_PARENTS[$key] ?? null;
+        // The last word of the parent, for example "error" in "paymentError".
+        return $words !== null && preg_match('/[a-z]+$/', self::splitKey($parent), $match) === 1 && in_array($match[0], $words, true);
+    }
+
+    private function isSensitiveKey(string $key): bool
     {
         if (isset($this->sensitive[$key])) {
             return $this->sensitive[$key];
@@ -209,27 +296,89 @@ final class Scrubber
         return $sensitive;
     }
 
-    private function matchesRule(string $key): bool
+    /**
+     * True for a name of scrub_allow.
+     *
+     * @internal
+     */
+    public function allows(string $key): bool
+    {
+        return isset($this->allowed[self::exactName($key)]) && ! $this->isExtra($key);
+    }
+
+    /**
+     * The words of "dbPass", "DBPass" and "accessKey" are "db_pass", "db_pass"
+     * and "access_key".
+     *
+     * @internal
+     *
+     * @param  bool  $acronyms  false keeps "CVCs" and "IPs" as one word. Then "DBPass" is also one word, so a rule must read the two forms.
+     */
+    public static function splitKey(string $key, bool $acronyms = true): string
+    {
+        return self::normalizeKey((string) preg_replace($acronyms ? '/(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])/' : '/(?<=[a-z0-9])(?=[A-Z])/', '_', $key));
+    }
+
+    private function isExtra(string $key): bool
     {
         $normal = self::normalizeKey($key);
-        // The words of "dbPass" and "accessKey" are "db_pass" and "access_key".
-        $split = self::normalizeKey((string) preg_replace('/(?<=[a-z0-9])(?=[A-Z])/', '_', $key));
-        foreach ($this->words as $word) {
+        $split = self::splitKey($key);
+        foreach ($this->extraWords as $word) {
             if (str_contains($normal, $word) || str_contains($split, $word)) {
                 return true;
             }
         }
-        $parts = preg_split('/[_.\[\]]+/', $split, -1, PREG_SPLIT_NO_EMPTY);
-        $last = preg_split('/[.\[\]]+/', $normal, -1, PREG_SPLIT_NO_EMPTY);
-        if ($parts === false || $last === false) {
-            // PCRE stopped. The key can be sensitive.
+
+        return false;
+    }
+
+    private function matchesRule(string $key): bool
+    {
+        if ($this->isExtra($key)) {
             return true;
         }
-        if (array_intersect($parts, self::PART_WORDS) !== [] || ($parts !== [] && in_array(end($parts), self::LAST_PART_WORDS, true))) {
+        if (isset($this->allowed[self::exactName($key)])) {
+            return false;
+        }
+        // "sID" and "pIN" are one word.
+        $short = (string) preg_replace_callback('/(?<![A-Za-z])[a-z][A-Z]+[a-z]*(?![A-Za-z])/', static fn(array $match): string => strtolower($match[0]), $key);
+        if ($short !== $key && $this->matchesWords($short, self::splitKey($short))) {
+            return true;
+        }
+        if (preg_match('/[A-Z]{2}[a-z]/', $key) === 1 && $this->matchesWords($key, self::splitKey($key, false))) {
             return true;
         }
 
-        return $last !== [] && in_array(end($last), self::KEY_WORDS, true);
+        return $this->matchesWords($key, self::splitKey($key));
+    }
+
+    private function matchesWords(string $key, string $split): bool
+    {
+        $normal = preg_replace(self::NORMAL_WORDS, '_', self::normalizeKey($key));
+        $split = preg_replace(self::NORMAL_WORDS, '_', $split);
+        $parts = preg_split('/[_.\[\]]+/', (string) $split, -1, PREG_SPLIT_NO_EMPTY);
+        $names = preg_split('/[.\[\]]+/', (string) $split, -1, PREG_SPLIT_NO_EMPTY);
+        if ($normal === null || $split === null || $parts === false || $names === false) {
+            // PCRE stopped. The key can be sensitive.
+            return true;
+        }
+        foreach ([...self::DEFAULT_WORDS, ...self::SDK_WORDS] as $word) {
+            if (str_contains($normal, $word) || str_contains($split, $word)) {
+                return true;
+            }
+        }
+        if (preg_match(self::PART_PAIRS, '_' . implode('_', $parts) . '_') !== 0) {
+            return true;
+        }
+        $parts = array_filter(array_map(static fn(string $part): string => rtrim($part, '0123456789'), $parts), static fn(string $part): bool => $part !== '');
+        $last = (string) array_pop($parts);
+        if (array_intersect([...$parts, $last], self::PART_WORDS) !== []
+            || (in_array($last, self::LAST_PART_WORDS, true) && ! ($last === 'pass' && end($parts) === 'boarding'))) {
+            return true;
+        }
+        $name = (string) array_pop($names);
+
+        return in_array($name, self::KEY_WORDS, true) && ! self::isNormalIn((string) end($names), $name);
     }
 
     /**
@@ -322,20 +471,59 @@ final class Scrubber
     }
 
     /**
+     * Applies the text rules to the start of a text that the SDK cuts. The
+     * result has enough characters for the cut, except when the rules make the
+     * text shorter.
+     *
+     * @internal
+     *
+     * @param  int  $length  The number of characters that the cut keeps.
+     */
+    public function scrubStart(string $text, int $length): string
+    {
+        $start = Serializer::start($text, $length + 2 * self::CUT_MARGIN);
+        $isWhole = strlen($start) === strlen($text);
+        $start = self::isJsonLike($start) ? $this->scrubJson($start) : $this->scrubText($start);
+        if ($isWhole) {
+            return $start;
+        }
+        $start = preg_replace_callback(
+            self::OPEN_VALUE,
+            fn(array $match): string => $this->isSensitive($match[2]) ? $match[1] . self::FILTERED : $match[0],
+            $start,
+        ) ?? self::NOT_SCRUBBED;
+        // The end can have a part of a secret, for example of an email address.
+        $size = max(0, strlen($start) - self::CUT_MARGIN);
+        // But the text up to the last [Filtered] has no open secret.
+        foreach ([self::FILTERED, self::NOT_SCRUBBED] as $mark) {
+            $last = strrpos($start, $mark);
+            $size = $last === false ? $size : max($size, $last + strlen($mark));
+        }
+
+        return function_exists('mb_strcut') ? mb_strcut($start, 0, $size, 'UTF-8') : substr($start, 0, $size);
+    }
+
+    /**
      * Applies the key rules to the keys and the text rules to the strings,
      * at all depths. A string with JSON text, for example a JSON column of a
      * model, also gets the key rules on its keys.
+     *
+     * @param  string  $parent  The key that has this value.
      */
-    public function scrubDeep(mixed $value): mixed
+    public function scrubDeep(mixed $value, string $parent = ''): mixed
     {
         if (is_string($value)) {
-            return $this->scrubText(self::isJsonLike($value) ? $this->filterJsonKeys($value) : $value);
+            return self::isJsonLike($value) ? $this->scrubJson($value, $parent) : $this->scrubText($value);
         }
         if (! is_array($value)) {
             return $value;
         }
         foreach ($value as $key => $item) {
-            $value[$key] = is_string($key) && $this->isSensitive($key) ? self::FILTERED : $this->scrubDeep($item);
+            $value[$key] = match (true) {
+                is_string($key) && $this->isSensitive($key, $parent) => self::FILTERED,
+                is_string($item) || is_array($item) => $this->scrubDeep($item, is_string($key) ? $key : $parent),
+                default => $item,
+            };
         }
 
         return $value;
@@ -356,7 +544,7 @@ final class Scrubber
             $values[$key] = match (true) {
                 is_string($key) && $this->isSensitive($key) => self::FILTERED,
                 is_string($value) && in_array(strtolower((string) $key), $urls, true) => $this->scrubUrl($value),
-                default => $this->scrubDeep($value),
+                default => $this->scrubDeep($value, (string) $key),
             };
         }
 
@@ -375,10 +563,12 @@ final class Scrubber
         if (str_starts_with($trimmed, '{') || str_starts_with($trimmed, '[')) {
             $decoded = json_decode($body, true);
             if (is_array($decoded)) {
-                return (string) json_encode($this->scrubDeep($decoded), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+                // The rules for the text also read the keys, the numbers, and a
+                // private key in several strings.
+                return $this->scrubJson((string) json_encode($this->scrubDeep($decoded), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE));
             }
 
-            return $this->scrubText($this->filterJsonKeys($body));
+            return $this->scrubJson($body);
         }
         if ($form || self::isPairs($body)) {
             return $this->scrubQueryString($body);
@@ -391,24 +581,70 @@ final class Scrubber
      * Applies the key rules to JSON text, also when it does not parse. Each
      * "key": value with a sensitive key gets "key": "[Filtered]". The value
      * can end at the end of the text. This is filter_json_keys of the server,
-     * with one more rule: a string that has JSON text gets the same rules.
+     * with two more rules: a string that has JSON text gets the same rules,
+     * and the parent of a key counts as in scrubDeep().
+     *
+     * @param  string  $parent  The key that has this text.
      */
-    public function filterJsonKeys(string $text): string
+    public function filterJsonKeys(string $text, string $parent = ''): string
+    {
+        return $this->filterJson($text, $parent, '');
+    }
+
+    private function scrubJson(string $text, string $parent = ''): string
+    {
+        $filtered = $this->filterJson($text, $parent, self::KEPT);
+        $scrubbed = $this->scrubText($filtered);
+
+        return str_contains($filtered, '"' . self::KEPT) ? str_replace('"' . self::KEPT, '"', $scrubbed) : $scrubbed;
+    }
+
+    /**
+     * @param  string  $mark  Goes before each key that only its parent keeps.
+     */
+    private function filterJson(string $text, string $parent, string $mark): string
     {
         $length = strlen($text);
         $out = '';
         $copied = 0;
         $index = 0;
-        while ($index < $length) {
-            $index = strpos($text, '"', $index);
-            if ($index === false) {
+        // The key that has the current object or list, and the last key in it.
+        // A list gives its own key to its items.
+        $outer = [];
+        $tooDeep = 0;
+        $last = $parent;
+        while (true) {
+            $index += strcspn($text, '"{}[]', $index);
+            if ($index >= $length) {
                 break;
+            }
+            $byte = $text[$index];
+            if ($byte === '{' || $byte === '[') {
+                if (count($outer) < self::MAX_JSON_DEPTH) {
+                    $outer[] = $parent;
+                    $parent = $last;
+                } else {
+                    $tooDeep++;
+                }
+                $index++;
+
+                continue;
+            }
+            if ($byte !== '"') {
+                if ($tooDeep > 0) {
+                    $tooDeep--;
+                } else {
+                    $parent = $last = array_pop($outer) ?? $parent;
+                }
+                $index++;
+
+                continue;
             }
             $keyEnd = self::jsonStringEnd($text, $index);
             $colon = self::skipSpace($text, $keyEnd);
             if (($text[$colon] ?? '') !== ':') {
                 $string = substr($text, $index, $keyEnd - $index);
-                $filtered = $this->filterJsonString($string);
+                $filtered = $this->filterJsonString($string, $last);
                 if ($filtered !== $string) {
                     $out .= substr($text, $copied, $index - $copied) . $filtered;
                     $copied = $keyEnd;
@@ -419,7 +655,15 @@ final class Scrubber
             }
             $quoted = substr($text, $index, $keyEnd - $index);
             $key = json_decode($quoted);
-            if (! $this->isSensitive(is_string($key) ? $key : trim($quoted, '"'))) {
+            $key = is_string($key) ? $key : trim($quoted, '"');
+            if (! $this->isSensitive($key, $parent)) {
+                if ($mark !== '' && $parent !== '' && $this->isSensitiveKey($key)) {
+                    $out .= substr($text, $copied, $index + 1 - $copied) . $mark;
+                    $copied = $index + 1;
+                }
+                // PHP makes a number of the key "5", and scrubDeep() reads
+                // such a key as the position in a list.
+                $last = (string) (int) $key === $key ? $parent : $key;
                 $index = $colon + 1;
 
                 continue;
@@ -438,7 +682,7 @@ final class Scrubber
      * Filters the JSON text in one JSON string. The string has its quotes, but
      * the last one is absent when the text is cut.
      */
-    private function filterJsonString(string $string): string
+    private function filterJsonString(string $string, string $parent): string
     {
         // JSON text with a key has quotes, and they have a backslash here.
         if (! str_contains($string, '\\')) {
@@ -455,7 +699,7 @@ final class Scrubber
         if (! self::isJsonLike($text)) {
             return $string;
         }
-        $filtered = $this->filterJsonKeys($text);
+        $filtered = $this->filterJsonKeys($text, $parent);
         if ($filtered === $text) {
             return $string;
         }
@@ -514,7 +758,9 @@ final class Scrubber
             if (str_contains($text, $needle)) {
                 $text = preg_replace_callback(
                     $pattern,
-                    fn(array $match): string => $this->isStrong($match[3]) ? $match[1] . $match[3] . $match[4] . self::FILTERED . $match[7] : $match[0],
+                    fn(array $match): string => $this->isStrong($match[3]) && ($needle !== '=>' || preg_match(self::FIELD_RULES, $match[6]) !== 1)
+                        ? $match[1] . $match[3] . $match[4] . self::FILTERED . $match[7]
+                        : $match[0],
                     $text,
                 ) ?? self::NOT_SCRUBBED;
             }
@@ -525,7 +771,8 @@ final class Scrubber
 
         return preg_replace_callback(
             $this->colonPattern ??= $this->colonPattern(),
-            static fn(array $match): string => preg_match('/[0-9]/', $match[3]) === 1 && preg_match('/[A-Za-z]/', $match[3]) === 1
+            fn(array $match): string => preg_match('/[0-9]/', $match[3]) === 1 && preg_match('/[A-Za-z]/', $match[3]) === 1
+                && $this->isSensitive($match[1])
                 && (strlen($match[3]) >= 16 || ! str_ends_with(strtolower($match[1]), 'token'))
                 ? $match[1] . $match[2] . self::FILTERED
                 : $match[0],
@@ -542,10 +789,10 @@ final class Scrubber
 
     private function isStrong(string $name): bool
     {
-        $name = self::normalizeKey($name);
+        $normal = self::normalizeKey($name);
         foreach ($this->strongWords as $word) {
-            if (str_contains($name, $word)) {
-                return true;
+            if (str_contains($normal, $word)) {
+                return $this->isSensitive($name);
             }
         }
 
@@ -665,16 +912,27 @@ final class Scrubber
         if (strlen($text) < 13 || strpbrk($text, '0123456789') === false) {
             return $text;
         }
+        // In about 1 of 500 UUIDs, some digits pass the check of a card number.
+        $parts = preg_split(self::UUID_PATTERN, $text, -1, PREG_SPLIT_DELIM_CAPTURE);
+        if ($parts === false) {
+            return self::NOT_SCRUBBED;
+        }
+        foreach ($parts as $index => $part) {
+            // Each second part is a UUID.
+            if ($index % 2 === 0) {
+                $parts[$index] = preg_replace_callback(
+                    '/\d(?:[ -]?\d){12,18}/',
+                    static function (array $match): string {
+                        $digits = str_replace([' ', '-'], '', $match[0]);
 
-        return preg_replace_callback(
-            '/\d(?:[ -]?\d){12,18}/',
-            static function (array $match): string {
-                $digits = str_replace([' ', '-'], '', $match[0]);
+                        return self::luhn($digits) ? self::FILTERED : $match[0];
+                    },
+                    $part,
+                ) ?? self::NOT_SCRUBBED;
+            }
+        }
 
-                return self::luhn($digits) ? self::FILTERED : $match[0];
-            },
-            $text,
-        ) ?? self::NOT_SCRUBBED;
+        return implode('', $parts);
     }
 
     private static function luhn(string $digits): bool

@@ -10,6 +10,7 @@ use Mothtrap\Options;
 use Mothtrap\Scrubber;
 use Mothtrap\Serializer;
 use Mothtrap\Time;
+use PDOException;
 use Throwable;
 
 /**
@@ -25,8 +26,8 @@ final class EventFactory
 
     public function __construct(private readonly Options $options)
     {
-        $this->stacktrace = new StacktraceBuilder($options);
-        $this->scrubber = $options->scrub ? new Scrubber($options->scrubFields) : null;
+        $this->scrubber = $options->scrub ? new Scrubber($options->scrubFields, $options->scrubAllow) : null;
+        $this->stacktrace = new StacktraceBuilder($options, new SourceReader($this->scrubber), $this->scrubber);
     }
 
     public function stacktrace(): StacktraceBuilder
@@ -57,7 +58,7 @@ final class EventFactory
             $position = count($exceptions);
             $exception = [
                 'type' => Serializer::className($current),
-                'message' => Serializer::cut($current->getMessage(), 8192),
+                'message' => Serializer::cut($current->getMessage(), 8192, $this->scrubber),
                 'frames' => $this->stacktrace->fromThrowable($current),
             ];
             if ($position === 0) {
@@ -82,9 +83,34 @@ final class EventFactory
         }
 
         // For example the order id, but also the name or the phone of a person.
-        $public = $this->options->sendExceptionProperties ? Host::ask(static fn(): array => Serializer::publicScalars($throwable), []) : [];
+        $public = $this->options->sendExceptionProperties ? Host::ask(fn(): array => Serializer::publicScalars($throwable, $this->scrubber), []) : [];
 
-        return $this->base($level, $public === [] ? [] : ['exception' => $public]) + ['exceptions' => $exceptions];
+        $context = $public + self::codes($throwable);
+
+        return $this->base($level, $context === [] ? [] : ['exception' => $context]) + ['exceptions' => $exceptions];
+    }
+
+    /**
+     * The code of an exception and the SQLSTATE of a database error. PHP does
+     * not let a class change getCode(), so this runs no code of the app.
+     *
+     * @return array<string, int|string>
+     */
+    private static function codes(Throwable $throwable): array
+    {
+        // An exception can put any value in its code.
+        /** @var mixed $code */
+        $code = $throwable->getCode();
+        $codes = (is_int($code) || (is_string($code) && $code !== '' && strlen($code) <= 64)) && $code !== 0 && $code !== '0' ? ['code' => $code] : [];
+        if ($throwable instanceof PDOException) {
+            $info = get_mangled_object_vars($throwable)['errorInfo'] ?? null;
+            $state = is_array($info) ? $info[0] ?? $code : $code;
+            if (is_string($state) && preg_match('/^[0-9A-Z]{5}$/D', $state) === 1 && $state !== '00000') {
+                $codes['sqlstate'] = $state;
+            }
+        }
+
+        return $codes;
     }
 
     /**
@@ -92,24 +118,17 @@ final class EventFactory
      * takes its value from $params.
      *
      * @param  array<array-key, mixed>  $params
+     * @param  string|null  $formatted  The result of formatted(), when the caller has it.
      * @return array<string, mixed>
      */
-    public function fromMessage(string $template, Level $level = Level::Info, array $params = []): array
+    public function fromMessage(string $template, Level $level = Level::Info, array $params = [], ?string $formatted = null): array
     {
-        // A placeholder with a sensitive name gets [Filtered], not its value
-        // (audit P4).
-        if ($this->scrubber !== null) {
-            foreach ($params as $name => $value) {
-                if (is_string($name) && $this->scrubber->isSensitive($name)) {
-                    $params[$name] = Scrubber::FILTERED;
-                }
-            }
-        }
-        $message = ['formatted' => Serializer::cut(self::interpolate($template, $params), 8192)];
+        $params = $this->safeParams($template, $params);
+        $message = ['formatted' => Serializer::cut($formatted ?? self::interpolate($template, $params, $this->scrubber), 8192, $this->scrubber)];
         $used = self::placeholderValues($template, $params);
         if ($used !== null) {
-            $message['template'] = Serializer::cut($template, 8192);
-            $message['params'] = Serializer::value($used, 3);
+            $message['template'] = Serializer::cut($template, 8192, $this->scrubber);
+            $message['params'] = Serializer::value($used, 3, $this->scrubber);
         }
         $event = $this->base($level) + ['message' => $message];
         if ($this->options->attachStacktrace) {
@@ -120,6 +139,39 @@ final class EventFactory
         }
 
         return $event;
+    }
+
+    /**
+     * The template with the values of its placeholders.
+     *
+     * @internal
+     *
+     * @param  array<array-key, mixed>  $params
+     */
+    public function formatted(string $template, array $params): string
+    {
+        return self::interpolate($template, $this->safeParams($template, $params), $this->scrubber);
+    }
+
+    /**
+     * A placeholder with a sensitive name gets [Filtered], not its value
+     * (audit P4). With no placeholder, the SDK does not read the values.
+     *
+     * @param  array<array-key, mixed>  $params
+     * @return array<array-key, mixed>
+     */
+    private function safeParams(string $template, array $params): array
+    {
+        if ($this->scrubber === null || ! str_contains($template, '{')) {
+            return $params;
+        }
+        foreach ($params as $name => $value) {
+            if (is_string($name) && $this->scrubber->isSensitive($name)) {
+                $params[$name] = Scrubber::FILTERED;
+            }
+        }
+
+        return $params;
     }
 
     /**
@@ -136,7 +188,7 @@ final class EventFactory
         return $this->base(Level::Fatal) + [
             'exceptions' => [[
                 'type' => self::errorName($type),
-                'message' => Serializer::cut($message, 8192),
+                'message' => Serializer::cut($message, 8192, $this->scrubber),
                 'mechanism' => ['type' => 'php.shutdown', 'handled' => false, 'synthetic' => true],
                 'frames' => $frames,
             ]],
@@ -167,7 +219,7 @@ final class EventFactory
     /**
      * @param  array<array-key, mixed>  $params
      */
-    public static function interpolate(string $template, array $params): string
+    public static function interpolate(string $template, array $params, ?Scrubber $scrubber = null): string
     {
         if ($params === [] || ! str_contains($template, '{')) {
             return $template;
@@ -175,12 +227,12 @@ final class EventFactory
 
         return preg_replace_callback(
             '/\{([A-Za-z0-9_.]+)\}/',
-            static function (array $match) use ($params): string {
+            static function (array $match) use ($params, $scrubber): string {
                 if (! array_key_exists($match[1], $params)) {
                     return $match[0];
                 }
 
-                return self::stringify($params[$match[1]]);
+                return self::stringify($params[$match[1]], $scrubber);
             },
             $template,
         ) ?? $template;
@@ -226,13 +278,13 @@ final class EventFactory
         return '[' . Serializer::className($value) . ']';
     }
 
-    private static function stringify(mixed $value): string
+    private static function stringify(mixed $value, ?Scrubber $scrubber): string
     {
         return match (true) {
             $value === null => 'null',
             is_bool($value) => $value ? 'true' : 'false',
             is_scalar($value) => (string) $value,
-            $value instanceof \Throwable => Serializer::throwableText($value),
+            $value instanceof \Throwable => Serializer::throwableText($value, scrubber: $scrubber),
             $value instanceof \Stringable => self::text($value),
             $value instanceof \DateTimeInterface => \DateTimeImmutable::createFromInterface($value)->format(\DateTimeInterface::RFC3339),
             is_object($value) => '[' . Serializer::className($value) . ']',

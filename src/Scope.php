@@ -40,8 +40,9 @@ final class Scope
     public function __construct(private int $maxBreadcrumbs = 50) {}
 
     /**
-     * Sets the user. Give null to remove it. The SDK sends only the id,
-     * unless the options allow the email or the IP address.
+     * Sets the user. Give null to remove it. The email, the name and the IP
+     * address need their options. A field that the protocol does not know, for
+     * example the plan, goes to user.data.
      *
      * @param  array<string, mixed>|null  $user
      */
@@ -134,6 +135,14 @@ final class Scope
         $this->level = $level;
 
         return $this;
+    }
+
+    /**
+     * The level that setLevel() set, or null.
+     */
+    public function getLevel(): ?Level
+    {
+        return $this->level;
     }
 
     public function setTransaction(?string $transaction): self
@@ -251,6 +260,10 @@ final class Scope
         }
         if ($this->contexts !== []) {
             $eventContexts = is_array($event['contexts'] ?? null) ? $event['contexts'] : [];
+            // The SDK also writes to this context. The data of the app wins.
+            if (isset($this->contexts['exception']) && is_array($eventContexts['exception'] ?? null)) {
+                $eventContexts['exception'] = $this->contexts['exception'] + $eventContexts['exception'];
+            }
             $event['contexts'] = $eventContexts + $this->contexts;
         }
         if ($this->extra !== []) {

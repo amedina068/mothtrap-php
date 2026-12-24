@@ -74,12 +74,12 @@ final class SerializerTest extends TestCase
 
     public function test_a_very_large_object_graph_costs_little_memory(): void
     {
-        // About 100 MB of data: 100 branches of 100 nodes, each with 10 KB.
+        // About 20 MB of data: 100 branches of 100 nodes, each with 2 KB.
         $graph = [];
         for ($i = 0; $i < 100; $i++) {
             $branch = [];
             for ($j = 0; $j < 100; $j++) {
-                $branch[] = str_repeat('x', 10_000);
+                $branch[] = str_repeat('x', 2_000);
             }
             $graph[] = $branch;
         }

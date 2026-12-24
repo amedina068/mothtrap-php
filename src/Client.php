@@ -30,6 +30,11 @@ final class Client
 {
     public const MAX_EVENT_BYTES = 1024 * 1024;
 
+    /** Each group of data that the SDK adds has this many bytes or fewer, so the buffer keeps its room for events. */
+    private const MAX_ADDED_BYTES = 128 * 1024;
+
+    private const REMOVED = 'The SDK removed this data because it was too large.';
+
     public const WORKER_MAX_ITEMS = 50;
 
     public const WORKER_MAX_BYTES = 1024 * 1024;
@@ -43,6 +48,8 @@ final class Client
     private readonly EventFactory $events;
 
     private readonly Scrubber $scrubber;
+
+    private readonly ReportRules $rules;
 
     private readonly SdkLogger $logger;
 
@@ -95,6 +102,20 @@ final class Client
      */
     private bool $sending = false;
 
+    /**
+     * The places of the data that the SDK adds to the current event, in groups.
+     * This data goes away first when the event is too large.
+     *
+     * @var list<list<non-empty-list<string>>>
+     */
+    private array $added = [];
+
+    /** Why the SDK is off, for the option debug. */
+    private string $offCause = 'the option enabled is false';
+
+    /** True while the SDK writes a debug line. A logger can capture again. */
+    private bool $explaining = false;
+
     /** The number of holdAutoFlush() calls with no releaseAutoFlush(). */
     private int $holds = 0;
 
@@ -116,8 +137,12 @@ final class Client
         foreach ($options->deprecatedEnv as $name) {
             $this->logger->setup($name . ' is deprecated. Rename it to MOTHTRAP_' . substr($name, strlen('RUSTYBAR_')) . '.');
         }
+        foreach ($options->problems as $problem) {
+            $this->logger->setup($problem);
+        }
+        $this->rules = new ReportRules($options);
         $this->events = new EventFactory($options);
-        $this->scrubber = new Scrubber($options->scrubFields);
+        $this->scrubber = new Scrubber($options->scrubFields, $options->scrubAllow);
         $this->scope = new Scope($options->maxBreadcrumbs);
         $this->captured = new WeakMap();
         $this->transport = $this->makeTransport();
@@ -172,6 +197,109 @@ final class Client
     public function addEventProcessor(callable $processor): void
     {
         $this->processors[] = Closure::fromCallable($processor);
+    }
+
+    /**
+     * Gives the transaction of an event before the SDK builds the event, for
+     * the option ignore_transactions. A framework integration needs it when
+     * its event processor changes the transaction. The function gets the
+     * transaction of the event, or else of the scope.
+     *
+     * @internal
+     *
+     * @param  callable(string|null, Throwable|null): (string|null)  $resolver
+     */
+    public function resolveTransactionUsing(callable $resolver): void
+    {
+        $this->rules->resolveTransactionUsing(Closure::fromCallable($resolver));
+    }
+
+    /**
+     * Says if the option ignore_loggers has this name. An integration calls it
+     * for a second name of the same logger.
+     *
+     * @internal
+     */
+    public function ignoresLogger(string $name): bool
+    {
+        if (! $this->options->ignoreLoggers->match($name)) {
+            return false;
+        }
+        $this->explainDrop('the option ignore_loggers');
+
+        return true;
+    }
+
+    /**
+     * With the option debug, writes why one event did not go out. The line
+     * has no data of the event.
+     *
+     * @internal
+     */
+    public function explainDrop(string $cause): void
+    {
+        if (! $this->options->debug || $this->explaining) {
+            return;
+        }
+        $this->explaining = true;
+        try {
+            $this->logger->write('An event did not go out. Cause: ' . $cause . '.');
+        } finally {
+            $this->explaining = false;
+        }
+    }
+
+    /**
+     * Keeps the real cause when an integration makes a client that is off, for
+     * example because its config is not valid.
+     *
+     * @internal
+     */
+    public function setOffCause(string $cause): self
+    {
+        $this->offCause = $cause;
+
+        return $this;
+    }
+
+    /**
+     * With the option debug, writes why the SDK is off. An integration that
+     * makes no event while the SDK is off calls it.
+     *
+     * @internal
+     */
+    public function explainOff(): void
+    {
+        $this->explainDrop($this->offCause);
+    }
+
+    /**
+     * Names data that an integration adds to the current event. An event
+     * processor calls it. When the event is too large, the SDK removes this
+     * data before it removes data of the app.
+     *
+     * @internal
+     *
+     * @param  non-empty-list<string>  ...$places  The keys to each value, for example ['contexts', 'laravel'].
+     */
+    public function removeFirst(array ...$places): void
+    {
+        $this->added[] = array_values($places);
+    }
+
+    /**
+     * The cause and the end of the current pause, refusal or limit.
+     */
+    private function waitCause(): ?string
+    {
+        $wait = $this->state->waitFor('event');
+
+        return $wait === null ? null : sprintf(
+            '%s, %s, until %s UTC',
+            ['refusal' => 'the server refused the key', 'rate limit' => 'a rate limit'][$wait['kind']] ?? 'an ' . $wait['kind'],
+            $wait['cause'],
+            gmdate('Y-m-d H:i:s', (int) ceil($wait['until'])),
+        );
     }
 
     public function getScope(): Scope
@@ -289,23 +417,19 @@ final class Client
     public function captureException(Throwable $throwable, array $mechanism = [], ?Level $level = null, array $fields = []): ?string
     {
         try {
-            if (! $this->options->enabled) {
-                return null;
-            }
             if (isset($this->captured[$throwable])) {
                 return null;
             }
-            $this->captured[$throwable] = true;
-            foreach ($this->options->ignoreExceptions as $class) {
-                if ($throwable instanceof $class) {
-                    return null;
-                }
+            if (! $this->options->enabled && ! $this->options->debug) {
+                return null;
             }
-            if (! $this->accepts()) {
+            $this->captured[$throwable] = true;
+            $level ??= Level::Error;
+            if (! $this->accepts($fields + ['level' => $level->value], $throwable, static fn(): array => [$throwable->getMessage()])) {
                 return null;
             }
             $mechanism = ['type' => $mechanism['type'] ?? 'generic', 'handled' => $mechanism['handled'] ?? true] + $mechanism;
-            $event = $this->events->fromThrowable($throwable, $mechanism, $level ?? Level::Error);
+            $event = $this->events->fromThrowable($throwable, $mechanism, $level);
 
             return $this->process(array_replace($event, $fields), $throwable);
         } catch (Throwable $error) {
@@ -333,12 +457,16 @@ final class Client
     public function captureMessage(string $message, Level|string $level = Level::Info, array $params = [], array $fields = []): ?string
     {
         try {
-            if (! $this->accepts()) {
+            $level = is_string($level) ? Level::fromLogLevel($level) : $level;
+            $formatted = null;
+            $texts = function () use ($message, $params, &$formatted): array {
+                return [$message, $formatted = $this->events->formatted($message, $params)];
+            };
+            if (! $this->accepts($fields + ['level' => $level->value], null, $texts)) {
                 return null;
             }
-            $level = is_string($level) ? Level::fromLogLevel($level) : $level;
 
-            return $this->process(array_replace($this->events->fromMessage($message, $level, $params), $fields), null);
+            return $this->process(array_replace($this->events->fromMessage($message, $level, $params, $formatted), $fields), null);
         } catch (Throwable $error) {
             $this->logger->error('captureMessage failed: ' . $error->getMessage());
 
@@ -361,7 +489,7 @@ final class Client
                 return null;
             }
 
-            return $this->accepts() ? $this->process($event, $hint) : null;
+            return $this->accepts($event, $hint, static fn(): array => self::textsOf($event)) ? $this->process($event, $hint) : null;
         } catch (Throwable $error) {
             $this->logger->error('captureEvent failed: ' . $error->getMessage());
 
@@ -370,19 +498,52 @@ final class Client
     }
 
     /**
+     * The message of an event and the message of its first exception.
+     *
+     * @param  array<mixed>  $event
+     * @return list<string>
+     */
+    private static function textsOf(array $event): array
+    {
+        $message = is_array($event['message'] ?? null) ? $event['message'] : [];
+        $exceptions = is_array($event['exceptions'] ?? null) ? $event['exceptions'] : [];
+        $exception = is_array($exceptions[0] ?? null) ? $exceptions[0] : [];
+
+        return array_values(array_filter([$message['template'] ?? null, $message['formatted'] ?? null, $exception['message'] ?? null], is_string(...)));
+    }
+
+    /**
      * Says if the SDK can send a new event now. The capture methods ask
      * before they build the event. So an event that the SDK must drop costs
      * almost no time, for example in an outage pause.
+     *
+     * @param  array<mixed>  $fields  The fields that the event has now, for example level and logger.
+     * @param  Closure(): list<string>  $texts  The messages of the event, for ignore_messages.
      */
-    private function accepts(): bool
+    private function accepts(array $fields, ?Throwable $hint, Closure $texts): bool
     {
         $this->forgetParentProcess();
+        if (! $this->isEnabled()) {
+            $this->explainDrop($this->offCause);
+
+            return false;
+        }
         // before_send, a processor or a log handler can capture again. The
         // SDK drops that event, so the capture does not recurse.
-        if (($this->busy && $this->isRunning('process')) || ($this->sending && $this->isRunning('sendBuffer')) || ! $this->isEnabled()) {
+        if (($this->busy && $this->isRunning('process')) || ($this->sending && $this->isRunning('sendBuffer'))) {
+            $this->explainDrop('a capture inside before_send, an event processor or a send of the SDK');
+
+            return false;
+        }
+        $option = $this->rules->ignoredBy($fields, $this->getScope(), $hint, $texts);
+        if ($option !== null) {
+            $this->explainDrop('the option ' . $option);
+
             return false;
         }
         if ($this->options->sampleRate < 1.0 && (mt_rand() / mt_getrandmax()) >= $this->options->sampleRate) {
+            $this->explainDrop('the option sample_rate');
+
             return false;
         }
         if (! $this->state->mustDrop('event')) {
@@ -392,6 +553,9 @@ final class Client
         if ($this->state->mustDrop('event')) {
             $this->state->countDropped('event');
             $this->losses->dropped('event');
+            if ($this->options->debug) {
+                $this->explainDrop($this->waitCause() ?? 'a pause or a limit');
+            }
 
             return false;
         }
@@ -446,6 +610,7 @@ final class Client
             return $id;
         } catch (Throwable $error) {
             $this->logger->error('captureEvent failed: ' . $error->getMessage());
+            $this->explainDrop('an error in the SDK. Another line has the error');
 
             return null;
         } finally {
@@ -471,11 +636,11 @@ final class Client
             }
             // The scope keeps a copy, not the live objects (audit P9).
             $copy = [];
-            $serialized = $data === [] ? [] : Serializer::value($data, 3);
+            $serialized = $data === [] ? [] : Serializer::value($data, 3, $this->textScrubber());
             foreach (is_array($serialized) ? $serialized : ['value' => $serialized] as $key => $value) {
                 $copy[(string) $key] = $value;
             }
-            $crumb = Breadcrumb::make($message, $category, $type, $level, $copy);
+            $crumb = Breadcrumb::make($message, $category, $type, $level, $copy, scrubber: $this->textScrubber());
             if ($this->options->beforeBreadcrumb !== null) {
                 $crumb = ($this->options->beforeBreadcrumb)($crumb);
                 if ($crumb === null) {
@@ -537,6 +702,9 @@ final class Client
         $this->sending = true;
         try {
             $results = $this->transport->send($items, $this->sdk());
+            if ($this->options->debug && $this->transport instanceof HttpTransport) {
+                $this->explainSend($items, $results);
+            }
             if ($results !== [] && $results[count($results) - 1]->ok()) {
                 $this->losses->accepted();
             }
@@ -553,6 +721,33 @@ final class Client
     }
 
     /**
+     * Writes one debug line for each event that the server did not accept.
+     *
+     * @param  list<array{type: string, id: string, data: array<mixed>}>  $items
+     * @param  list<SendResult>  $results
+     */
+    private function explainSend(array $items, array $results): void
+    {
+        $causes = [];
+        foreach ($results as $result) {
+            $causes = array_replace($causes, array_fill_keys($result->ids, $result->ok() ? null : 'the send failed, ' . ($result->code ?? 'status ' . $result->status)));
+            foreach ($result->items as $item) {
+                if (is_string($item['id'] ?? null) && ($item['status'] ?? null) === 'rejected') {
+                    $error = $item['error'] ?? null;
+                    $causes[$item['id']] = 'the server rejected it, ' . (is_array($error) && is_string($error['code'] ?? null) ? $error['code'] : 'with no code');
+                }
+            }
+        }
+        $wait = $this->waitCause() ?? 'a pause or a limit started before its send';
+        foreach ($items as $item) {
+            $cause = array_key_exists($item['id'], $causes) ? $causes[$item['id']] : $wait;
+            if ($cause !== null) {
+                $this->explainDrop($cause);
+            }
+        }
+    }
+
+    /**
      * Another process can start a pause while this process has events in its
      * buffer. These events are old after the pause. If each process sends
      * them, the server gets too many events at the moment that it works again.
@@ -562,10 +757,12 @@ final class Client
     private function withoutOldItems(): array
     {
         $pause = $this->state->lastPauseStart();
+        $cause = $this->options->debug ? $this->waitCause() : null;
         $items = [];
         foreach ($this->buffer as $index => $item) {
             if ($this->bufferTimes[$index] < $pause) {
                 $this->state->countDropped($item['type']);
+                $this->explainDrop($cause ?? 'an outage pause started after its capture');
             } else {
                 $items[] = $item;
             }
@@ -618,6 +815,7 @@ final class Client
 
     private function dropForFullBuffer(): void
     {
+        $this->explainDrop('the buffer is full, see the options max_buffer_items and max_buffer_bytes');
         $this->state->countFullBuffer('event');
         $this->logger->setup(sprintf(
             'The buffer is full (%d events or %d bytes), so the SDK drops new events until the next send. The options max_buffer_items and max_buffer_bytes change the limits.',
@@ -778,6 +976,7 @@ final class Client
     private function prepare(array $event, ?Throwable $hint): ?array
     {
         $scope = $this->getScope();
+        $this->added = [];
         $scrubbed = [];
         if ($this->options->scrub) {
             $scope->scrubBreadcrumbs($this->scrubBreadcrumb(...));
@@ -796,10 +995,20 @@ final class Client
                 $this->logger->error('An event processor failed: ' . $error->getMessage());
             }
             if ($event === null) {
+                $this->explainDrop('an event processor returned null');
+
                 return null;
             }
         }
+        if ($this->rules->ignoresTransaction($event['transaction'] ?? null)) {
+            $this->explainDrop('the option ignore_transactions');
 
+            return null;
+        }
+
+        if ($this->options->tags !== []) {
+            $event['tags'] = (is_array($event['tags'] ?? null) ? $event['tags'] : []) + $this->options->tags;
+        }
         $event = $this->filterUser($event);
         $event = $this->applyBudget($event);
         if ($this->options->scrub) {
@@ -813,10 +1022,13 @@ final class Client
                 // before_send can remove private data. With no result, the SDK
                 // must not send the event.
                 $this->logger->error('before_send failed, so the SDK dropped the event: ' . $error->getMessage());
+                $this->explainDrop('before_send threw an exception');
 
                 return null;
             }
             if ($event === null) {
+                $this->explainDrop('before_send returned null');
+
                 return null;
             }
             $event = $this->applyBudget($event);
@@ -885,8 +1097,9 @@ final class Client
     }
 
     /**
-     * Keeps only the user fields that the options allow (PROTOCOL.md,
-     * section 10, "user").
+     * Keeps the user fields that the options allow (PROTOCOL.md, section 10,
+     * "user"). A field that the protocol does not know goes to user.data, with
+     * the rules of UserFields.
      *
      * @param  array<mixed>  $event
      * @return array<mixed>
@@ -917,8 +1130,22 @@ final class Client
         if ($this->options->sendUserIp && is_string($user['ip_address'] ?? null)) {
             $out['ip_address'] = Serializer::cut($user['ip_address'], 45);
         }
-        if (is_array($user['data'] ?? null)) {
-            $out['data'] = $user['data'];
+        // infer_ip is a field of the protocol for browsers.
+        $fields = new UserFields($this->options, $this->scrubber);
+        $own = is_array($user['data'] ?? null) ? $user['data'] : null;
+        $data = $own === null ? [] : $fields->filterOwn($own);
+        $moved = array_diff_key($user, $out, ['infer_ip' => 1], $own === null ? [] : ['data' => 1]);
+        if ($moved !== []) {
+            $moved = array_diff_key($fields->filterMoved($moved), $data);
+            $this->added[] = array_map(static fn(int|string $name): array => ['user', 'data', (string) $name], array_keys($moved));
+            // The budget of user.data keeps the first fields.
+            $data += $moved;
+        }
+        foreach ($this->options->debug ? $fields->explain() : [] as $line) {
+            $this->logger->error($line);
+        }
+        if ($data !== []) {
+            $out['data'] = $data;
         }
         if ($out === []) {
             unset($event['user']);
@@ -930,6 +1157,15 @@ final class Client
     }
 
     /**
+     * The scrubber for the texts that the SDK cuts, or null when the app
+     * turned the scrubber off.
+     */
+    private function textScrubber(): ?Scrubber
+    {
+        return $this->options->scrub ? $this->scrubber : null;
+    }
+
+    /**
      * Cuts each free-form value to the budget of PROTOCOL.md, section 9.
      *
      * @param  array<mixed>  $event
@@ -937,15 +1173,16 @@ final class Client
      */
     private function applyBudget(array $event): array
     {
+        $scrubber = $this->textScrubber();
         if (array_key_exists('extra', $event)) {
-            $value = Serializer::value($event['extra']);
+            $value = Serializer::value($event['extra'], scrubber: $scrubber);
             $event['extra'] = is_array($value) ? $value : ['value' => $value];
         }
         if (is_array($event['contexts'] ?? null)) {
             $contexts = [];
             foreach (array_slice($event['contexts'], 0, Serializer::MAX_KEYS, true) as $name => $context) {
                 if (is_array($context)) {
-                    $value = Serializer::value($context, Serializer::MAX_DEPTH - 1);
+                    $value = Serializer::value($context, Serializer::MAX_DEPTH - 1, $scrubber);
                     $contexts[(string) $name] = is_array($value) ? $value : [];
                 }
             }
@@ -958,7 +1195,7 @@ final class Client
                 if (strlen($key) > 64 || $key === '' || ! (is_scalar($value) || $value === null)) {
                     continue;
                 }
-                $tags[$key] = Serializer::cut(is_bool($value) ? ($value ? 'true' : 'false') : (string) $value, 200);
+                $tags[$key] = Serializer::cut(is_bool($value) ? ($value ? 'true' : 'false') : (string) $value, 200, $scrubber);
             }
             $event['tags'] = $tags;
         }
@@ -966,7 +1203,7 @@ final class Client
             $fingerprint = [];
             foreach ($event['fingerprint'] as $part) {
                 if (is_scalar($part)) {
-                    $fingerprint[] = Serializer::cut((string) $part, 200);
+                    $fingerprint[] = Serializer::cut((string) $part, 200, $scrubber);
                 }
             }
             $event['fingerprint'] = $fingerprint;
@@ -979,7 +1216,7 @@ final class Client
             foreach (array_slice(array_values($event['breadcrumbs']), -100) as $crumb) {
                 if (is_array($crumb) && isset($crumb['timestamp'])) {
                     if (isset($crumb['data'])) {
-                        $data = Serializer::value($crumb['data'], 3);
+                        $data = Serializer::value($crumb['data'], 3, $scrubber);
                         $crumb['data'] = is_array($data) ? $data : ['value' => $data];
                     }
                     $crumbs[] = $crumb;
@@ -988,15 +1225,15 @@ final class Client
             $event['breadcrumbs'] = $crumbs;
         }
         if (is_array($event['request'] ?? null) && array_key_exists('body', $event['request'])) {
-            $event['request']['body'] = Serializer::value($event['request']['body']);
+            $event['request']['body'] = Serializer::value($event['request']['body'], scrubber: $scrubber);
         }
         if (is_array($event['user'] ?? null) && isset($event['user']['data'])) {
-            $data = Serializer::value($event['user']['data'], 3);
+            $data = Serializer::value($event['user']['data'], 3, $scrubber);
             $event['user']['data'] = is_array($data) ? $data : ['value' => $data];
         }
         foreach (['transaction' => 200, 'logger' => 64, 'environment' => 64, 'release' => 200, 'dist' => 64, 'server_name' => 256] as $field => $max) {
             if (isset($event[$field]) && is_string($event[$field])) {
-                $event[$field] = Serializer::cut($event[$field], $max);
+                $event[$field] = Serializer::cut($event[$field], $max, $scrubber);
             }
         }
 
@@ -1140,7 +1377,7 @@ final class Client
 
     /**
      * Makes sure that the JSON of the event is 1 MiB or less. It removes the
-     * least useful data first.
+     * data that the SDK added, and then the least useful data of the app.
      *
      * @param  array<mixed>  $event
      * @return array<mixed>|null
@@ -1176,7 +1413,20 @@ final class Client
                 return $frame;
             }),
         ];
-        if ($this->measure($event) <= self::MAX_EVENT_BYTES) {
+        $bytes = $this->measure($event);
+        // First the large groups, and then the small ones if that is not enough.
+        foreach ([self::MAX_ADDED_BYTES => self::MAX_ADDED_BYTES, 0 => self::MAX_EVENT_BYTES] as $groupBytes => $enough) {
+            foreach ($bytes > $enough ? $this->added : [] as $places) {
+                $smaller = self::withoutPlaces($event, $places);
+                $left = $this->measure($smaller);
+                if ($bytes - $left > $groupBytes) {
+                    $event = $smaller;
+                    $bytes = $left;
+                }
+            }
+        }
+        $this->eventBytes = $bytes;
+        if ($bytes <= self::MAX_EVENT_BYTES) {
             return $event;
         }
         foreach ($steps as $step) {
@@ -1186,8 +1436,52 @@ final class Client
             }
         }
         $this->logger->error('The SDK dropped an event that was larger than 1 MiB after it removed optional data.');
+        $this->explainDrop('the event is larger than 1 MiB');
 
         return null;
+    }
+
+    /**
+     * Puts a note in each place.
+     *
+     * @param  array<mixed>  $event
+     * @param  list<non-empty-list<string>>  $places
+     * @return array<mixed>
+     */
+    private static function withoutPlaces(array $event, array $places): array
+    {
+        foreach ($places as $place) {
+            // A context must be an object.
+            $isContext = $place[0] === 'contexts' && count($place) === 2;
+            $event = self::replaceAt($event, $place, $isContext ? ['_mothtrap' => self::REMOVED] : self::REMOVED);
+        }
+
+        return $event;
+    }
+
+    /**
+     * Puts the value in the place of the old one, when the place exists.
+     *
+     * @param  array<mixed>  $data
+     * @param  non-empty-list<string>  $place
+     * @return array<mixed>
+     */
+    private static function replaceAt(array $data, array $place, mixed $value): array
+    {
+        $key = $place[0];
+        $inner = array_slice($place, 1);
+        if (! array_key_exists($key, $data)) {
+            return $data;
+        }
+        if ($inner === []) {
+            $data[$key] = $value;
+        } elseif (is_array($data[$key]) || is_object($data[$key])) {
+            $changed = self::replaceAt((array) $data[$key], $inner, $value);
+            // objectShapes() makes an object of a list.
+            $data[$key] = is_array($data[$key]) ? $changed : (object) $changed;
+        }
+
+        return $data;
     }
 
     /**
@@ -1239,11 +1533,14 @@ final class Client
     private function makeTransport(): TransportInterface
     {
         if ($this->options->transport !== null) {
+            $this->offCause = $this->options->enabled ? 'the option transport is a NullTransport' : $this->offCause;
+
             return $this->options->transport;
         }
         if (! $this->options->enabled) {
             return new NullTransport();
         }
+        $this->offCause = 'the option url or the option key is empty';
         if ($this->options->url === null || $this->options->key === null) {
             $this->logger->setup('The SDK has no URL or no key, so it sends nothing. Set MOTHTRAP_URL and MOTHTRAP_KEY.');
 
@@ -1251,12 +1548,14 @@ final class Client
         }
         $problem = Options::urlProblem($this->options->url);
         if ($problem !== null) {
+            $this->offCause = 'the option url is not valid';
             $this->logger->setup($problem . ' The SDK is off.');
 
             return new NullTransport();
         }
         $problem = $this->options->keyProblem();
         if ($problem !== null) {
+            $this->offCause = 'the option key is not valid';
             $this->logger->setup($problem . ' The SDK is off.');
 
             return new NullTransport();

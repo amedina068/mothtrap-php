@@ -6,6 +6,7 @@ namespace Mothtrap\Event;
 
 use ErrorException;
 use Mothtrap\Options;
+use Mothtrap\Scrubber;
 use Mothtrap\Serializer;
 use Throwable;
 
@@ -30,6 +31,7 @@ final class StacktraceBuilder
     public function __construct(
         private readonly Options $options,
         private readonly SourceReader $source = new SourceReader(),
+        private readonly ?Scrubber $scrubber = null,
     ) {}
 
     /**
@@ -157,7 +159,7 @@ final class StacktraceBuilder
         if ($this->options->includeFrameVars && $callSite !== null && isset($callSite['args']) && is_array($callSite['args'])) {
             $vars = [];
             foreach (array_values($callSite['args']) as $index => $argument) {
-                $vars[(string) $index] = Serializer::value($argument, 3);
+                $vars[(string) $index] = Serializer::value($argument, 3, $this->scrubber);
             }
             if ($vars !== []) {
                 $frame['vars'] = $vars;
