@@ -50,6 +50,9 @@ final class Client
 
     private readonly Scrubber $scrubber;
 
+    /** The user has its own rules, also with the option scrub set to false. */
+    private ?Scrubber $userScrubber = null;
+
     private readonly ReportRules $rules;
 
     private readonly SdkLogger $logger;
@@ -1002,7 +1005,7 @@ final class Client
             $scope->scrubBreadcrumbs($this->scrubBreadcrumb(...));
             $scrubbed = $scope->getBreadcrumbs();
         }
-        $event = $scope->applyTo($event);
+        $event = $scope->applyTo(self::userAsArray($event));
 
         if ($this->options->collectRequest && ! isset($event['request']) && ! in_array(PHP_SAPI, ['cli', 'phpdbg'], true)) {
             $event = $this->addPlainRequest($event);
@@ -1029,7 +1032,7 @@ final class Client
         if ($this->options->tags !== []) {
             $event['tags'] = (is_array($event['tags'] ?? null) ? $event['tags'] : []) + $this->options->tags;
         }
-        $event = $this->filterUser($event);
+        $event = $this->readUser($event);
         $event = $this->applyBudget($event);
         if ($this->options->scrub) {
             $event = $this->scrub($event, $scrubbed);
@@ -1051,7 +1054,13 @@ final class Client
 
                 return null;
             }
-            $event = $this->applyBudget($event);
+            $event = $this->applyBudget(self::userAsArray($event));
+            if (! isset($event['user'])) {
+                unset($event['user']);
+            } elseif (is_array($event['user']) && isset($event['user']['data'])) {
+                $data = Serializer::value($event['user']['data'], 3, $this->userScrubber());
+                $event['user']['data'] = is_array($data) ? $data : ['value' => $data];
+            }
         }
 
         return $this->fitSize(self::objectShapes($event));
@@ -1103,11 +1112,7 @@ final class Client
             return $event;
         }
         $event['request'] = $data['request'];
-        if ($this->options->sendUserIp && $data['ip'] !== null) {
-            $user = is_array($event['user'] ?? null) ? $event['user'] : [];
-            $user['ip_address'] = $data['ip'];
-            $event['user'] = $user;
-        }
+        $event = (new FoundUser(ipAddress: $data['ip']))->addTo($event, $this->options);
         $trace = RequestCollector::trace($data['traceparent']);
         if ($trace !== null && ! isset($event['trace'])) {
             $event['trace'] = $trace;
@@ -1117,63 +1122,49 @@ final class Client
     }
 
     /**
-     * Keeps the user fields that the options allow (PROTOCOL.md, section 10,
-     * "user"). A field that the protocol does not know goes to user.data, with
-     * the rules of UserFields.
+     * Makes the user of the event with UserFields (PROTOCOL.md, section 10,
+     * "user").
      *
      * @param  array<mixed>  $event
      * @return array<mixed>
      */
-    private function filterUser(array $event): array
+    private function readUser(array $event): array
     {
-        if (! is_array($event['user'] ?? null)) {
-            unset($event['user']);
-
+        $user = self::userAsArray($event)['user'] ?? null;
+        unset($event['user']);
+        if (! is_array($user) || $user === []) {
             return $event;
         }
-        $user = $event['user'];
-        $out = [];
-        if (isset($user['id']) && (is_string($user['id']) || is_int($user['id']))) {
-            $out['id'] = is_string($user['id']) ? Serializer::cut($user['id'], 128) : $user['id'];
-        }
-        if ($this->options->sendUserEmail && is_string($user['email'] ?? null)) {
-            $out['email'] = Serializer::cut($user['email'], 256);
-        }
-        if ($this->options->sendUserName) {
-            if (is_string($user['username'] ?? null)) {
-                $out['username'] = Serializer::cut($user['username'], 128);
-            }
-            if (is_string($user['name'] ?? null)) {
-                $out['name'] = Serializer::cut($user['name'], 256);
-            }
-        }
-        if ($this->options->sendUserIp && is_string($user['ip_address'] ?? null)) {
-            $out['ip_address'] = Serializer::cut($user['ip_address'], 45);
-        }
-        // infer_ip is a field of the protocol for browsers.
-        $fields = new UserFields($this->options, $this->scrubber);
-        $own = is_array($user['data'] ?? null) ? $user['data'] : null;
-        $data = $own === null ? [] : $fields->filterOwn($own);
-        $moved = array_diff_key($user, $out, ['infer_ip' => 1], $own === null ? [] : ['data' => 1]);
+        [$user, $moved] = (new UserFields($this->userScrubber()))->read($user);
         if ($moved !== []) {
-            $moved = array_diff_key($fields->filterMoved($moved), $data);
-            $this->added[] = array_map(static fn(int|string $name): array => ['user', 'data', (string) $name], array_keys($moved));
-            // The budget of user.data keeps the first fields.
-            $data += $moved;
+            $this->added[] = array_map(static fn(string $name): array => ['user', 'data', $name], $moved);
         }
-        foreach ($this->options->debug ? $fields->explain() : [] as $line) {
-            $this->logger->error($line);
-        }
-        if ($data !== []) {
-            $out['data'] = $data;
-        }
-        if ($out === []) {
-            unset($event['user']);
-        } else {
-            $event['user'] = $out;
+        if ($user !== []) {
+            $event['user'] = $user;
         }
 
         return $event;
+    }
+
+    /**
+     * The app can also give an object as the user of an event. It gives only
+     * its id.
+     *
+     * @param  array<mixed>  $event
+     * @return array<mixed>
+     */
+    private static function userAsArray(array $event): array
+    {
+        if (is_object($event['user'] ?? null)) {
+            $event['user'] = UserFields::ofObject($event['user']);
+        }
+
+        return $event;
+    }
+
+    private function userScrubber(): Scrubber
+    {
+        return $this->userScrubber ??= $this->scrubber->forUser();
     }
 
     /**
@@ -1246,10 +1237,6 @@ final class Client
         }
         if (is_array($event['request'] ?? null) && array_key_exists('body', $event['request'])) {
             $event['request']['body'] = Serializer::value($event['request']['body'], scrubber: $scrubber);
-        }
-        if (is_array($event['user'] ?? null) && isset($event['user']['data'])) {
-            $data = Serializer::value($event['user']['data'], 3, $scrubber);
-            $event['user']['data'] = is_array($data) ? $data : ['value' => $data];
         }
         foreach (['transaction' => 200, 'logger' => 64, 'environment' => 64, 'release' => 200, 'dist' => 64, 'server_name' => 256] as $field => $max) {
             if (isset($event[$field]) && is_string($event[$field])) {
@@ -1328,13 +1315,6 @@ final class Client
         if (is_string($event['transaction'] ?? null)) {
             $event['transaction'] = $scrubber->scrubPath($scrubber->scrubText($event['transaction']));
         }
-        $event = EventArray::mapKey($event, 'user', static function (array $user) use ($scrubber): array {
-            if (isset($user['data'])) {
-                $user['data'] = $scrubber->scrubDeep($user['data']);
-            }
-
-            return $user;
-        });
         if (is_array($event['breadcrumbs'] ?? null)) {
             // The breadcrumbs of the scope are at the start of the list. An
             // event processor can change them. Then they need a new scrub.

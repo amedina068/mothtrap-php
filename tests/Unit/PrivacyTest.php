@@ -237,10 +237,10 @@ final class PrivacyTest extends TestCase
         $client->captureMessage('x', fields: ['request' => [
             'query' => ['q' => 'bearer abcdef123456', 'page' => '2'],
             'cookies' => ['theme' => 'password=hunter3'],
-        ], 'user' => ['id' => '1', 'data' => ['bio' => 'write to bob@example.com']]]);
+        ], 'user' => ['id' => '1', 'data' => ['bio' => 'my password=hunter4']]]);
         $client->flush();
 
-        $this->assertNoSecret(['ana@example.com', 'hunter2', 'abc123xyz', 'abcdef123456', 'hunter3', 'bob@example.com']);
+        $this->assertNoSecret(['ana@example.com', 'hunter2', 'abc123xyz', 'abcdef123456', 'hunter3', 'hunter4']);
         self::assertSame('2', $this->transport->events()[0]['request']['query']['page']);
     }
 

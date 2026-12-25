@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Mothtrap\Tests\Unit;
 
-use Mothtrap\Options;
 use Mothtrap\Scrubber;
 use Mothtrap\UserFields;
 use PHPUnit\Framework\TestCase;
@@ -25,17 +24,6 @@ final class KeyTableTest extends TestCase
         self::assertNotSame([], $table[$group]);
 
         return array_values(array_filter($table[$group], is_string(...)));
-    }
-
-    /**
-     * The fields that stay, with their values.
-     *
-     * @param  array<string, mixed>  $options
-     * @return array<mixed>
-     */
-    private static function moved(string $group, array $options = []): array
-    {
-        return (new UserFields(new Options($options), new Scrubber()))->filterMoved(array_fill_keys(self::keys($group), 'x'));
     }
 
     public function test_the_scrubber_filters_the_keys_with_a_secret(): void
@@ -69,20 +57,32 @@ final class KeyTableTest extends TestCase
         self::assertSame([], $sent);
     }
 
-    public function test_the_words_of_a_person_obey_their_options(): void
+    public function test_the_fields_of_a_person_go_out_when_the_app_gives_them(): void
     {
-        foreach (['user_name_option' => 'send_user_name', 'user_email_option' => 'send_user_email', 'user_ip_option' => 'send_user_ip'] as $group => $option) {
-            self::assertSame([], self::moved($group), $option);
-            self::assertSame(self::keys($group), array_keys(self::moved($group, [$option => true])), $option);
+        $fields = new UserFields((new Scrubber())->forUser());
+        foreach (['user_name_option', 'user_email_option', 'user_ip_option', 'user_contact_filtered', 'user_stays'] as $group) {
+            $given = array_fill_keys(self::keys($group), 'x');
+            [$user] = $fields->read($given);
+            $data = is_array($user['data'] ?? null) ? $user['data'] : [];
+            unset($user['data']);
+
+            self::assertEquals($given, $user + $data, $group);
         }
     }
 
-    public function test_the_contact_data_is_filtered_and_the_other_fields_stay(): void
+    public function test_the_keys_with_a_secret_are_filtered_in_the_user(): void
     {
-        self::assertSame(array_fill_keys(self::keys('user_contact_filtered'), Scrubber::FILTERED), self::moved('user_contact_filtered'));
-        self::assertSame(array_fill_keys(self::keys('user_stays'), 'x'), self::moved('user_stays'));
-        $facts = array_fill_keys(['email_verified_at', 'email_count', 'phone_verified', 'address_id', 'nombre_id', 'zip_code', 'shipping'], 'x');
-        self::assertSame($facts, (new UserFields(new Options(), new Scrubber()))->filterMoved($facts));
-        self::assertSame(['teléfono' => Scrubber::FILTERED, 'direcciónFiscal' => Scrubber::FILTERED], (new UserFields(new Options(), new Scrubber()))->filterMoved(['teléfono' => 'x', 'direcciónFiscal' => 'x']));
+        $given = array_fill_keys(self::keys('filtered'), 'x');
+        [$user] = (new UserFields((new Scrubber())->forUser()))->read(['data' => ['deep' => $given]] + $given);
+
+        // The table has more keys than an event keeps.
+        self::assertIsArray($user['data'] ?? null);
+        $sent = [];
+        array_walk_recursive($user['data'], static function (mixed $value, int|string $key) use (&$sent): void {
+            if ($value !== Scrubber::FILTERED && $key !== '...') {
+                $sent[] = $key;
+            }
+        });
+        self::assertSame([], $sent);
     }
 }

@@ -13,6 +13,9 @@ final class Scope
     /** @var array<string, mixed>|null */
     private ?array $user = null;
 
+    /** True after setUser(null). Then the SDK also does not add the user that it finds. */
+    private bool $isUserRemoved = false;
+
     /** @var array<string, string> */
     private array $tags = [];
 
@@ -40,15 +43,19 @@ final class Scope
     public function __construct(private int $maxBreadcrumbs = 50) {}
 
     /**
-     * Sets the user. Give null to remove it. The email, the name and the IP
-     * address need their options. A field that the protocol does not know, for
-     * example the plan, goes to user.data.
+     * Sets the user. Each field that you give goes out: id, email, username,
+     * name, ip_address and your own fields, which go to user.data. Passwords,
+     * tokens and other credentials become [Filtered].
      *
-     * @param  array<string, mixed>|null  $user
+     * An object, for example a model, gives only its id. Give null to remove
+     * the user: the next events have no user.
+     *
+     * @param  array<string, mixed>|object|null  $user
      */
-    public function setUser(?array $user): self
+    public function setUser(array|object|null $user): self
     {
-        $this->user = $user;
+        $this->user = is_object($user) ? UserFields::ofObject($user) : $user;
+        $this->isUserRemoved = $user === null;
 
         return $this;
     }
@@ -222,6 +229,7 @@ final class Scope
     public function clear(): self
     {
         $this->user = null;
+        $this->isUserRemoved = false;
         $this->tags = [];
         $this->contexts = [];
         $this->extra = [];
@@ -251,8 +259,9 @@ final class Scope
             $event['fingerprint'] = $this->fingerprint;
         }
         if ($this->user !== null) {
-            $eventUser = is_array($event['user'] ?? null) ? $event['user'] : [];
-            $event['user'] = $eventUser + $this->user;
+            $event['user'] = self::joinUsers($event, $this->user);
+        } elseif ($this->isUserRemoved) {
+            $event += ['user' => null];
         }
         if ($this->tags !== []) {
             $eventTags = is_array($event['tags'] ?? null) ? $event['tags'] : [];
@@ -276,5 +285,32 @@ final class Scope
         }
 
         return $event;
+    }
+
+    /**
+     * The user of the event gets the missing fields from the user of the
+     * scope. Two users with two ids are two persons, so their fields stay
+     * apart.
+     *
+     * @param  array<mixed>  $event
+     * @param  array<string, mixed>  $user
+     * @return array<mixed>|null
+     */
+    private static function joinUsers(array $event, array $user): ?array
+    {
+        if (! array_key_exists('user', $event)) {
+            return $user;
+        }
+        $own = $event['user'];
+        if (! is_array($own)) {
+            return null;
+        }
+        // The id 7 and the id "7" are one person.
+        $id = static fn(mixed $id): mixed => is_int($id) ? (string) $id : $id;
+        if (isset($own['id'], $user['id']) && $id($own['id']) !== $id($user['id'])) {
+            return $own;
+        }
+
+        return $own + $user;
     }
 }

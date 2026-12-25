@@ -1,0 +1,353 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Mothtrap\Tests\Unit;
+
+use Mothtrap\Client;
+use Mothtrap\FoundUser;
+use Mothtrap\ModelKeys;
+use Mothtrap\Options;
+use Mothtrap\Scope;
+use Mothtrap\Scrubber;
+use Mothtrap\Serializer;
+use Mothtrap\Tests\Fixtures\AppObject;
+use Mothtrap\Tests\Fixtures\Customer;
+use Mothtrap\Tests\Fixtures\Order;
+use Mothtrap\Tests\Support\Schema;
+use Mothtrap\Transport\MemoryTransport;
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\TestCase;
+use Ramsey\Uuid\Uuid;
+use RuntimeException;
+
+/**
+ * The app decides which fields of its user go out. When the SDK itself finds
+ * the user, only the id goes out, and each option adds its field.
+ */
+final class UserTest extends TestCase
+{
+    private const EMAIL = 'ana@example.com';
+
+    private MemoryTransport $transport;
+
+    /**
+     * @param  array<string, mixed>  $options
+     */
+    private function client(array $options = []): Client
+    {
+        $this->transport = new MemoryTransport();
+
+        return new Client(new Options($options + ['transport' => $this->transport, 'release' => null, 'mode' => 'request']));
+    }
+
+    /**
+     * The user of a new event. Null when the event has no user.
+     *
+     * @param  array<string, mixed>  $fields
+     * @return array<mixed>|null
+     */
+    private function userOf(Client $client, array $fields = []): ?array
+    {
+        self::assertNotNull($client->captureMessage('x', fields: $fields));
+        $client->flush();
+        $events = $this->transport->events();
+        $event = $events[count($events) - 1];
+        Schema::assertValidEvent($event);
+        $event = json_decode((string) json_encode($event), true);
+        self::assertIsArray($event);
+        if (! array_key_exists('user', $event)) {
+            return null;
+        }
+        self::assertIsArray($event['user']);
+
+        return $event['user'];
+    }
+
+    public function test_each_field_that_the_app_gives_goes_out_with_the_default_options(): void
+    {
+        $own = [
+            'plan' => 'pro', 'phone' => '+52 55 1234 5678', 'mobile' => '5215512345678', 'first_name' => 'Ana', 'last_login_ip' => '203.0.113.9', 'birthday' => '1990-05-01',
+            'address' => ['street' => 'Av. Juárez 5', 'postal_code' => '06050'], 'contacts' => [['name' => 'Luis', 'email' => 'luis@example.com']],
+            'note' => 'Write to luis@example.com', 'work_email' => 'ana%40example.com', 'age' => 34, 'active' => true,
+        ];
+        $known = ['email' => self::EMAIL, 'username' => 'ana1', 'name' => 'Ana Ruiz', 'ip_address' => '203.0.113.9'];
+        $client = $this->client();
+        $client->getScope()->setUser(['id' => 42] + $known + $own + ['nothing' => null]);
+
+        // The depth of user.data is 3, so the contacts keep their limit.
+        $expected = ['id' => '42'] + $known + ['data' => ['contacts' => [['name' => 'Luis', 'email' => 'luis@example.com']]] + $own];
+        self::assertEquals($expected, $this->userOf($client));
+
+        // The same fields in the data that the app writes itself, and in the fields of one event.
+        $client->getScope()->setUser(['id' => 42, 'data' => $own] + $known);
+        self::assertEquals($expected, $this->userOf($client));
+        $client->reset();
+        self::assertEquals($expected, $this->userOf($client, ['user' => ['id' => 42] + $known + $own]));
+        self::assertNull($this->userOf($client));
+    }
+
+    public function test_the_ids_of_an_app(): void
+    {
+        $uuid = '550e8400-e29b-41d4-a716-446655440000';
+        // The digits of the second id pass the check of a card number.
+        foreach ([[7, '7'], ['4111111111111111', '4111111111111111'], ['user-7', 'user-7'], [self::EMAIL, self::EMAIL], [Uuid::fromString($uuid), $uuid], [str_repeat('é', 200), str_repeat('é', 125) . '...']] as [$id, $expected]) {
+            $client = $this->client();
+            $client->getScope()->setUser(['id' => $id]);
+            self::assertSame(['id' => $expected], $this->userOf($client));
+        }
+    }
+
+    /**
+     * @return iterable<string, array{array<string, mixed>}>
+     */
+    public static function scrubOptions(): iterable
+    {
+        yield 'default' => [[]];
+        yield 'with no scrubber' => [['scrub' => false]];
+    }
+
+    /**
+     * @param  array<string, mixed>  $options
+     */
+    #[DataProvider('scrubOptions')]
+    public function test_a_credential_in_the_user_never_goes_out(array $options): void
+    {
+        $credentials = [
+            'password' => 'hunter2', 'apiToken' => 'hunter2', 'api_key' => 'hunter2', 'client_secret' => 'hunter2', 'session' => ['id' => 'hunter2'], 'cookies' => ['a' => 'hunter2'],
+            'card' => '4111 1111 1111 1111', 'pan' => 4111111111111111, 'link' => 'https://ana:hunter2@example.com', 'line' => 'password=hunter2', 'header' => 'Bearer hunter2hunter2',
+            'json' => '{"password":"hunter2","city":"CDMX"}', 'mine' => 'hunter2',
+        ];
+        $client = $this->client($options + ['scrub_fields' => ['mine']]);
+        $client->getScope()->setUser(['id' => 1, 'username' => 'Bearer hunter2hunter2', 'name' => '4111111111111111', 'email' => self::EMAIL, 'city' => 'CDMX', 'login' => $credentials, 'data' => ['deep' => ['deeper' => $credentials]]] + $credentials);
+        $user = $this->userOf($client);
+        $json = (string) json_encode($user);
+
+        self::assertStringNotContainsString('hunter2', $json);
+        self::assertStringNotContainsString('4111', $json);
+        self::assertSame(['1', 'Bearer [Filtered]', '[Filtered]', self::EMAIL, 'CDMX'], [$user['id'] ?? null, $user['username'] ?? null, $user['name'] ?? null, $user['email'] ?? null, $user['data']['city'] ?? null]);
+        self::assertSame(array_keys($credentials), array_keys($user['data']['login'] ?? []));
+        self::assertSame(['[Filtered]', '[Filtered]', '[Filtered]'], [$user['data']['password'] ?? null, $user['data']['login']['password'] ?? null, $user['data']['deep']['deeper']['password'] ?? null]);
+    }
+
+    public function test_the_allow_list_applies_to_the_user(): void
+    {
+        $client = $this->client(['scrub_allow' => ['pin_code', 'note_token']]);
+        $client->getScope()->setUser(['id' => 1, 'pin_code' => '06050', 'other_pin' => '1234', 'note_token' => 'mts_' . str_repeat('0a', 16)]);
+
+        // The rules for the values still apply.
+        self::assertEquals(['pin_code' => '06050', 'other_pin' => '[Filtered]', 'note_token' => '[Filtered]'], $this->userOf($client)['data'] ?? null);
+    }
+
+    public function test_only_a_card_number_is_a_card_number(): void
+    {
+        $scrubber = (new Scrubber())->forUser();
+        foreach (['4222222222222', '378282246310005', '4111-1111-1111-1111', 'card 5555555555554444.', '6304000000000000000'] as $card) {
+            self::assertStringContainsString('[Filtered]', $scrubber->scrubText($card), $card);
+        }
+        // Some of these numbers pass the check of a card number.
+        $phones = 0;
+        for ($i = 0; $i < 200; $i++) {
+            foreach ([sprintf('5215512345%03d', $i), sprintf('+5215512345%03d', $i), sprintf('+52 1 55 1234 5%03d', $i), sprintf('+491701234567%03d', $i)] as $phone) {
+                self::assertSame($phone, $scrubber->scrubText($phone));
+                $phones += (new Scrubber())->scrubText($phone) === $phone ? 0 : 1;
+            }
+        }
+        self::assertGreaterThan(20, $phones);
+    }
+
+    public function test_the_filter_of_the_other_data_does_not_change(): void
+    {
+        $client = $this->client();
+        $client->getScope()->setUser(['id' => 1, 'email' => self::EMAIL])->setExtra('note', self::EMAIL)->setContext('order', ['note' => self::EMAIL]);
+        $client->addBreadcrumb('Mail to ' . self::EMAIL);
+        $client->captureMessage('Mail to ' . self::EMAIL);
+        $client->flush();
+        $event = $this->transport->events()[0];
+
+        self::assertSame(self::EMAIL, $event['user']['email'] ?? null);
+        self::assertSame(1, substr_count((string) json_encode($event), self::EMAIL));
+    }
+
+    public function test_an_object_gives_only_its_id(): void
+    {
+        $order = Order::of(['id' => 42, 'email' => self::EMAIL, 'name' => 'Ana']);
+        AppObject::$calls = [];
+        $objects = [
+            $order,
+            (object) ['id' => 42, 'email' => self::EMAIL],
+            new class {
+                public string $email = 'ana@example.com';
+
+                public function getAuthIdentifier(): int
+                {
+                    return 42;
+                }
+            },
+        ];
+        foreach ($objects as $object) {
+            $client = $this->client(['send_user_email' => true, 'send_user_name' => true]);
+            $client->getScope()->setUser($object);
+            self::assertSame(['id' => '42'], $this->userOf($client));
+            $client->reset();
+            self::assertSame(['id' => '42'], $this->userOf($client, ['user' => $object]));
+
+            $client = $this->client(['before_send' => static fn(array $event): array => ['user' => $object] + $event]);
+            self::assertEquals(['id' => 42], $this->userOf($client));
+        }
+        self::assertSame([], AppObject::$calls);
+        $without = [
+            Order::of(['email' => self::EMAIL]),
+            (object) ['email' => self::EMAIL],
+            new class {
+                public function getAuthIdentifier(): never
+                {
+                    throw new RuntimeException('The query did not load the id.');
+                }
+            },
+        ];
+        foreach ($without as $object) {
+            $client = $this->client();
+            $client->getScope()->setUser($object);
+            self::assertNull($this->userOf($client));
+        }
+    }
+
+    public function test_a_model_in_the_fields_gives_its_class_and_its_key(): void
+    {
+        $team = Order::of(['id' => 5, 'name' => 'Core', 'email' => self::EMAIL]);
+        $client = $this->client();
+        $client->getScope()->setUser(['id' => 1, 'team' => $team, 'teams' => [$team], 'data' => ['owner' => (new Customer())->setRawAttributes(['name' => 'Ana'])]]);
+
+        $key = ['__class' => Order::class, 'id' => 5];
+        self::assertEquals(['team' => $key, 'teams' => [$key], 'owner' => '[' . Customer::class . ']'], $this->userOf($client)['data'] ?? null);
+    }
+
+    public function test_the_data_in_model_keys_has_the_key_of_each_model(): void
+    {
+        $order = Order::of(['id' => 5, 'email' => self::EMAIL]);
+        $data = ['order' => $order, 'list' => [['deep' => $order]], 'dto' => (object) ['order' => $order, 'n' => 1], 'orders' => collect([$order]), 'n' => 1];
+        $key = ['__class' => Order::class, 'id' => 5];
+
+        self::assertSame(
+            ['order' => $key, 'list' => [['deep' => $key]], 'dto' => ['__class' => 'stdClass', 'order' => $key, 'n' => 1], 'orders' => [$key], 'n' => 1],
+            Serializer::value(ModelKeys::in($data)),
+        );
+        // The full model still goes out in the other data.
+        self::assertSame(['__class' => Order::class, 'id' => 5, 'email' => self::EMAIL], Serializer::value($order));
+        $plain = ['a' => ['b' => 1], 'error' => new RuntimeException('x')];
+        self::assertSame($plain, ModelKeys::in($plain));
+
+        $client = $this->client();
+        $client->captureMessage('Order {order} failed', params: ModelKeys::in(['order' => $order]));
+        $client->flush();
+        self::assertSame(['formatted' => 'Order [' . Order::class . '] failed', 'template' => 'Order {order} failed', 'params' => [$key]], $this->transport->events()[0]['message'] ?? null);
+    }
+
+    public function test_the_user_that_the_sdk_finds_has_only_the_id(): void
+    {
+        $found = new FoundUser(42, self::EMAIL, 'ana1', 'Ana Ruiz', '203.0.113.9');
+        $expected = [
+            [[], []],
+            [['send_user_email' => true], ['email' => self::EMAIL]],
+            [['send_user_name' => true], ['username' => 'ana1', 'name' => 'Ana Ruiz']],
+            [['send_user_ip' => true], ['ip_address' => '203.0.113.9']],
+        ];
+        foreach ($expected as [$options, $fields]) {
+            $client = $this->client($options);
+            $client->addEventProcessor(static fn(array $event): array => $found->addTo($event, $client->options));
+            self::assertSame(['id' => '42'] + $fields, $this->userOf($client));
+        }
+    }
+
+    public function test_the_user_of_the_app_wins_over_the_user_that_the_sdk_finds(): void
+    {
+        $client = $this->client(['send_user_email' => true, 'send_user_ip' => true]);
+        $client->addEventProcessor(static fn(array $event): array => (new FoundUser(42, 'other@example.com', ipAddress: '203.0.113.9'))->addTo($event, $client->options));
+
+        $client->getScope()->setUser(['id' => 7]);
+        self::assertSame(['id' => '7', 'ip_address' => '203.0.113.9'], $this->userOf($client));
+        $client->getScope()->setUser(['id' => 7, 'ip_address' => '198.51.100.1']);
+        self::assertSame(['id' => '7', 'ip_address' => '198.51.100.1'], $this->userOf($client));
+        // A user of the app with no id is the found user with more fields.
+        $client->getScope()->setUser(['email' => self::EMAIL, 'plan' => 'pro']);
+        self::assertEquals(['id' => '42', 'email' => self::EMAIL, 'ip_address' => '203.0.113.9', 'data' => ['plan' => 'pro']], $this->userOf($client));
+    }
+
+    public function test_null_removes_the_user(): void
+    {
+        $client = $this->client(['send_user_ip' => true]);
+        $client->addEventProcessor(static fn(array $event): array => (new FoundUser(42, ipAddress: '203.0.113.9'))->addTo($event, $client->options));
+        $client->getScope()->setUser(['id' => 7, 'email' => self::EMAIL]);
+        $client->getScope()->setUser(null);
+
+        self::assertNull($this->userOf($client));
+        self::assertSame(['id' => '7', 'ip_address' => '203.0.113.9'], $this->userOf($client, ['user' => ['id' => 7]]));
+        // The next request finds its own user.
+        $client->reset();
+        self::assertSame(['id' => '42', 'ip_address' => '203.0.113.9'], $this->userOf($client));
+    }
+
+    public function test_the_fields_of_two_users_stay_apart(): void
+    {
+        $client = $this->client();
+        $client->getScope()->setUser(['id' => 7, 'email' => self::EMAIL]);
+
+        self::assertSame(['id' => '8'], $this->userOf($client, ['user' => ['id' => 8]]));
+        self::assertEquals(['id' => '7', 'email' => self::EMAIL, 'name' => 'Ana'], $this->userOf($client, ['user' => ['id' => '7', 'name' => 'Ana']]));
+        self::assertNull($this->userOf($client, ['user' => null]));
+    }
+
+    public function test_the_user_does_not_stay_after_its_work(): void
+    {
+        $client = $this->client();
+        $user = ['id' => 7, 'email' => self::EMAIL, 'phone' => '+52 55 1234 5678'];
+        $client->withScope(function (Scope $scope) use ($client, $user): void {
+            $scope->setUser($user);
+            self::assertNotNull($this->userOf($client));
+        });
+        self::assertNull($this->userOf($client));
+        $client->pushScope()->setUser($user);
+        $client->popScope();
+        self::assertNull($this->userOf($client));
+        $client->getScope()->setUser($user);
+        $client->reset();
+        self::assertNull($this->userOf($client));
+    }
+
+    public function test_before_send_sees_and_changes_the_final_user(): void
+    {
+        $seen = null;
+        $client = $this->client(['before_send' => static function (array $event) use (&$seen): array {
+            $seen = $event['user'] ?? null;
+            $event['user'] = ['id' => 'masked', 'email' => 'x@example.com'];
+
+            return $event;
+        }]);
+        $client->getScope()->setUser(['id' => 7, 'email' => self::EMAIL, 'plan' => 'pro', 'password' => 'x']);
+
+        self::assertSame(['id' => 'masked', 'email' => 'x@example.com'], $this->userOf($client));
+        self::assertEquals(['id' => '7', 'email' => self::EMAIL, 'data' => ['plan' => 'pro', 'password' => '[Filtered]']], $seen);
+
+        $client = $this->client(['before_send' => static fn(array $event): array => ['user' => null] + $event]);
+        $client->getScope()->setUser(['id' => 7]);
+        self::assertNull($this->userOf($client));
+    }
+
+    public function test_the_limits_of_the_user_stay(): void
+    {
+        $many = [];
+        for ($i = 0; $i < 1000; $i++) {
+            $many['f' . $i] = $i;
+        }
+        $client = $this->client();
+        $client->getScope()->setUser(['id' => 7, 'email' => str_repeat('a', 300) . '@example.com', 'bio' => str_repeat('a ', 5000), 'deep' => [[[['x']]]]] + $many);
+        $user = $this->userOf($client);
+
+        self::assertSame(256, strlen($user['email'] ?? ''));
+        self::assertSame(1024, strlen($user['data']['bio'] ?? ''));
+        self::assertSame([['[Truncated]']], $user['data']['deep'] ?? null);
+        self::assertCount(101, $user['data'] ?? []);
+        self::assertSame('[902 more keys]', $user['data']['...'] ?? null);
+    }
+}

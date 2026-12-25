@@ -274,6 +274,13 @@ final class Scrubber
 
     private const FIELD_RULES = '~^' . self::FIELD_RULE . '(?:\|' . self::FIELD_RULE . ')*+$~D';
 
+    /**
+     * The digits of a card in the data of a user. A phone number can also pass
+     * the check of a card number. A phone number with "+" stays, and a number
+     * of 13 digits is a card only when it starts with 4.
+     */
+    private const USER_CARD_PATTERN = '/\+\d(?:[ -]?\d){6,14}(?![ -]?\d)(*SKIP)(*FAIL)|(?:\d(?=(?:[ -]?\d){13})|4)(?:[ -]?\d){12,18}/';
+
     private const UUID_PATTERN = '~(?<![0-9a-z])([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})(?![0-9a-z])~i';
 
     /** @var list<string> */
@@ -296,6 +303,9 @@ final class Scrubber
     /** @var array<string, bool> */
     private array $sensitive = [];
 
+    /** True for the user of an event. See forUser(). */
+    private bool $isForUser = false;
+
     /**
      * @param  list<string>  $extraWords  More words of the app.
      * @param  list<string>  $allowed  The keys that the default key rules do not filter. The text rules still apply to their values.
@@ -305,6 +315,32 @@ final class Scrubber
         $this->extraWords = array_map(self::normalizeKey(...), $extraWords);
         $this->allowed = array_fill_keys(array_map(self::exactName(...), $allowed), true);
         $this->strongWords = array_values(array_filter(array_unique([...self::STRONG_WORDS, ...$this->extraWords]), static fn(string $word): bool => $word !== ''));
+    }
+
+    /**
+     * A scrubber for the user of an event. The app chose to send this user, so
+     * an email address and a phone number stay. All the rules for credentials
+     * apply.
+     *
+     * @internal
+     */
+    public function forUser(): self
+    {
+        $scrubber = clone $this;
+        $scrubber->isForUser = true;
+
+        return $scrubber;
+    }
+
+    /**
+     * Applies the text rules to the id of a user. Many ids have 13 to 19
+     * digits, so the card rule does not apply.
+     *
+     * @internal
+     */
+    public function scrubId(string $id): string
+    {
+        return ctype_digit($id) ? $id : $this->scrubLast($this->scrubValues($id));
     }
 
     private static function exactName(string $key): string
@@ -346,16 +382,6 @@ final class Scrubber
         }
 
         return $sensitive;
-    }
-
-    /**
-     * True for a name of scrub_allow.
-     *
-     * @internal
-     */
-    public function allows(string $key): bool
-    {
-        return isset($this->allowed[self::exactName($key)]) && ! $this->isExtra($key);
     }
 
     /**
@@ -596,6 +622,7 @@ final class Scrubber
             $value[$key] = match (true) {
                 is_string($key) && $this->isSensitive($key, $parent) => self::FILTERED,
                 is_string($item) || is_array($item) => $this->scrubDeep($item, is_string($key) ? $key : $parent),
+                $this->isForUser && is_int($item) && $this->scrubCardNumbers((string) $item) === self::FILTERED => self::FILTERED,
                 default => $item,
             };
         }
@@ -819,10 +846,10 @@ final class Scrubber
         if (str_contains($text, '--')) {
             $text = (new CommandLine($this))->filter($text);
         }
-        if (str_contains($text, '@')) {
+        if (! $this->isForUser && str_contains($text, '@')) {
             $text = preg_replace(self::EMAIL_PATTERN, self::FILTERED, $text) ?? self::NOT_SCRUBBED;
         }
-        if (str_contains($text, '%40')) {
+        if (! $this->isForUser && str_contains($text, '%40')) {
             $text = preg_replace(self::ENCODED_EMAIL_PATTERN, self::FILTERED, $text) ?? self::NOT_SCRUBBED;
         }
 
@@ -1139,7 +1166,7 @@ final class Scrubber
             // Each second part is a UUID.
             if ($index % 2 === 0) {
                 $parts[$index] = preg_replace_callback(
-                    '/\d(?:[ -]?\d){12,18}/',
+                    $this->isForUser ? self::USER_CARD_PATTERN : '/\d(?:[ -]?\d){12,18}/',
                     static function (array $match): string {
                         $digits = str_replace([' ', '-'], '', $match[0]);
 
