@@ -122,9 +122,11 @@ final class Mothtrap
     }
 
     /**
-     * @param  array<string, mixed>|null  $user
+     * Sets the user of the next events. See Scope::setUser().
+     *
+     * @param  array<string, mixed>|object|null  $user  An object gives only its id. null removes the user.
      */
-    public static function setUser(?array $user): void
+    public static function setUser(array|object|null $user): void
     {
         self::$client?->getScope()->setUser($user);
     }

@@ -93,6 +93,20 @@ final class ModelAttributes
     }
 
     /**
+     * The primary key of a model, as the database has it. Null when the query
+     * did not load it, or when the model has no single key.
+     */
+    public static function key(object $model): int|string|null
+    {
+        $properties = get_mangled_object_vars($model);
+        $attributes = self::property($properties, 'attributes');
+        $name = self::property($properties, 'primaryKey');
+        $key = is_array($attributes) && is_string($name) ? $attributes[$name] ?? null : null;
+
+        return is_int($key) || is_string($key) ? $key : null;
+    }
+
+    /**
      * The value of a protected property. A subclass can make it public.
      *
      * @param  array<array-key, mixed>  $properties  The names are as in get_mangled_object_vars().

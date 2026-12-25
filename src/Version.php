@@ -8,7 +8,7 @@ final class Version
 {
     public const SDK_NAME = 'mothtrap.php';
 
-    public const SDK_VERSION = '0.8.1';
+    public const SDK_VERSION = '0.9.0';
 
     public const PROTOCOL = '1.3';
 }

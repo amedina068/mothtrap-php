@@ -6,6 +6,7 @@ namespace Mothtrap\Event;
 
 use Mothtrap\Host;
 use Mothtrap\Level;
+use Mothtrap\ModelKeys;
 use Mothtrap\Options;
 use Mothtrap\Scrubber;
 use Mothtrap\Serializer;
@@ -280,6 +281,8 @@ final class EventFactory
 
     private static function stringify(mixed $value, ?Scrubber $scrubber): string
     {
+        $value = $value instanceof ModelKeys ? $value->value : $value;
+
         return match (true) {
             $value === null => 'null',
             is_bool($value) => $value ? 'true' : 'false',

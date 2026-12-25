@@ -19,7 +19,7 @@ The SDK reads the data that an object already has in memory. It calls no method,
 
 | Object | What the event has |
 |---|---|
-| An Eloquent model | Its attributes, as the database has them, with the rules of `$hidden` and `$visible`. No relation. |
+| An Eloquent model | Its attributes, as the database has them, with the rules of `$hidden` and `$visible`. No relation. In a field of the user, and in a log line of `mothtrap-laravel`, only its class name and its key. |
 | A Laravel collection or paginator | Its first 100 items |
 | A model, a collection or a paginator that hides data with its own code (see below) | The class name |
 | A `LazyCollection`, a generator or a cursor | The class name |

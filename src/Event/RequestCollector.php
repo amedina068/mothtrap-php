@@ -82,16 +82,9 @@ final class RequestCollector
     public function filterHeaders(array $headers): array
     {
         $allowed = $this->options->allowedHeaders();
-        // X-Forwarded-For holds the IP address of the client. It needs
-        // send_user_ip, or the name in request_headers (audit P3).
-        $forwarded = $this->options->sendUserIp
-            || in_array('x-forwarded-for', array_map('strtolower', $this->options->requestHeaders), true);
         $out = [];
         foreach ($headers as $name => $value) {
             $lower = strtolower($name);
-            if ($lower === 'x-forwarded-for' && ! $forwarded) {
-                continue;
-            }
             if (in_array($lower, $allowed, true)) {
                 $out[self::headerCase($lower)] = Serializer::cut($value, 1024, $this->scrubber);
             }
