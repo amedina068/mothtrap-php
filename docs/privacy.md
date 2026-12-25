@@ -8,7 +8,7 @@ Your app decides which user fields go out. The SDK sends each field that you giv
 
 | Field | Result |
 |---|---|
-| `id`, `email`, `username`, `name`, `ip_address` | They go out. A number becomes a string. |
+| `id`, `email`, `username`, `name`, `ip_address` | They go out. A number, an object with `__toString()` and a backed enum become a string. Another object gives no field. |
 | Your own fields, for example `plan`, `phone` or `team` | They go to `user.data`. A nested array has 3 levels at most. |
 | A key of a credential, for example `password` or `api_token`, at each level | The value becomes `[Filtered]`. `scrub_allow` can keep the key. |
 | A text with a credential, for example a card number or a `Bearer` token | This part of the text becomes `[Filtered]`. |
@@ -59,7 +59,7 @@ These keys stay:
 
 These rules apply to each text of the event: messages, tags, the transaction, the request, `extra`, the contexts, the breadcrumbs, `user.data` and the source lines.
 
-- Email addresses and card numbers. An email address in the user stays.
+- Email addresses and card numbers. In the user, a bare email address stays. The login in `https://login@host` or in `name:password@host` becomes `[Filtered]`.
 - `Bearer` tokens, `Basic` credentials, JSON Web Tokens, Mothtrap keys, and bcrypt and Argon2 hashes.
 - The password in `scheme://user:password@host`.
 - AWS access key ids, Stripe keys and webhook secrets, GitHub tokens and Slack tokens.

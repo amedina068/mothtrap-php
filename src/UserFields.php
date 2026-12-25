@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace Mothtrap;
 
+use BackedEnum;
+use DateTimeInterface;
+use Stringable;
 use Throwable;
 
 /**
@@ -37,9 +40,9 @@ final class UserFields
         } catch (Throwable) {
             // A strict model throws when its query did not load the id.
         }
-        $id = is_object($id) ? Serializer::value($id, 1) : $id;
+        $id = is_int($id) ? $id : self::text($id);
 
-        return is_int($id) || is_string($id) ? ['id' => $id] : [];
+        return $id === null ? [] : ['id' => $id];
     }
 
     /**
@@ -58,7 +61,11 @@ final class UserFields
         unset($user['infer_ip']);
         $out = [];
         foreach (self::FIELDS as $name => $max) {
-            $text = self::text($user[$name] ?? null);
+            $value = $user[$name] ?? null;
+            $text = self::text($value);
+            if (is_object($value)) {
+                unset($user[$name]);
+            }
             if ($text !== null) {
                 $text = Serializer::cut($text, $max, $this->scrubber);
                 $out[$name] = $name === 'id' ? $this->scrubber->scrubId($text) : $this->scrubber->scrubText($text);
@@ -77,15 +84,22 @@ final class UserFields
     }
 
     /**
-     * The text of a value. Null for an array, for a boolean, and for an object
-     * that is not a text, for example a model.
+     * The text of a value. An object of the app can be a value, for example an
+     * id. Null for an array, for a boolean, and for an object with no text of
+     * its own. The text of a model has all its attributes, so it is null too.
      */
-    private static function text(mixed $value): ?string
+    public static function text(mixed $value): ?string
     {
-        if (is_object($value)) {
-            $value = Serializer::value($value, 1);
+        try {
+            return match (true) {
+                is_string($value), is_int($value), is_float($value) => (string) $value,
+                $value instanceof BackedEnum => (string) $value->value,
+                $value instanceof DateTimeInterface => $value->format(DateTimeInterface::RFC3339),
+                $value instanceof Stringable && ! $value instanceof Throwable && ! Serializer::isModel($value) => (string) $value,
+                default => null,
+            };
+        } catch (Throwable) {
+            return null;
         }
-
-        return is_string($value) || is_int($value) || is_float($value) ? (string) $value : null;
     }
 }

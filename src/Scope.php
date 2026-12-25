@@ -306,9 +306,11 @@ final class Scope
             return null;
         }
         // The id 7 and the id "7" are one person.
-        $id = static fn(mixed $id): mixed => is_int($id) ? (string) $id : $id;
-        if (isset($own['id'], $user['id']) && $id($own['id']) !== $id($user['id'])) {
-            return $own;
+        if (isset($own['id'], $user['id'])) {
+            $id = UserFields::text($own['id']);
+            if ($id === null || $id !== UserFields::text($user['id'])) {
+                return $own;
+            }
         }
 
         return $own + $user;

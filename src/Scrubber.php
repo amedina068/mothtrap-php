@@ -319,8 +319,8 @@ final class Scrubber
 
     /**
      * A scrubber for the user of an event. The app chose to send this user, so
-     * an email address and a phone number stay. All the rules for credentials
-     * apply.
+     * a bare email address and a phone number stay. All the rules for
+     * credentials apply, also to the login in a URL.
      *
      * @internal
      */
@@ -846,10 +846,13 @@ final class Scrubber
         if (str_contains($text, '--')) {
             $text = (new CommandLine($this))->filter($text);
         }
-        if (! $this->isForUser && str_contains($text, '@')) {
+        if ($this->isForUser) {
+            return UserEmails::filter($text) ?? self::NOT_SCRUBBED;
+        }
+        if (str_contains($text, '@')) {
             $text = preg_replace(self::EMAIL_PATTERN, self::FILTERED, $text) ?? self::NOT_SCRUBBED;
         }
-        if (! $this->isForUser && str_contains($text, '%40')) {
+        if (str_contains($text, '%40')) {
             $text = preg_replace(self::ENCODED_EMAIL_PATTERN, self::FILTERED, $text) ?? self::NOT_SCRUBBED;
         }
 

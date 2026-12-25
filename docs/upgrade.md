@@ -10,6 +10,7 @@ CAUTION: Look at each call of `setUser()` before you update. The SDK now sends e
 2. If you give an email only because of `send_user_email`, you can remove this option. It has no effect on `setUser()` now. This is also true for `send_user_name`.
 3. If you use `send_user_ip` to send an `ip_address` that your app gives, you can remove the option. If you want the IP address of the request, keep it.
 4. If your code reads the user in `before_send`, expect the id as a string. A number was a number before.
+5. If your id is an object, give it `__toString()`, or give its value. The SDK omits an id with no text. Before, all these users had the class name as their id.
 
 ## From 0.6 to 0.7 or later
 

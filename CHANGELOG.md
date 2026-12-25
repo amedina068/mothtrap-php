@@ -14,11 +14,13 @@ All notable changes to `mothtrap/mothtrap-php` (formerly `rustybar/rustybar-php`
 - `setUser(null)` removes the user from the next events. No integration adds another user, and `send_user_ip` adds no IP address.
 - An id that is a number becomes a string.
 - The rules for credentials apply to all the fields of the user, also with `scrub` set to `false`. Passwords, tokens, API keys and card numbers become `[Filtered]`, also in nested fields.
+- A bare email address in the user stays. The login in a URL, or in `name:password@host`, becomes `[Filtered]`, also when it looks like an email address.
 
 ### Added
 
 - `setUser()` accepts an object, for example an Eloquent model. Only the id goes out. To send more fields, give an array.
-- An Eloquent model in a field of the user gives its class name and its key.
+- An Eloquent model in your own field of the user gives its class name and its key.
+- `id`, `email`, `username` and `name` accept an object with `__toString()` and a backed enum, for example an id as a value object. If another object is the value, the SDK omits the field.
 
 ## [0.8.1] - 2026-12-24
 

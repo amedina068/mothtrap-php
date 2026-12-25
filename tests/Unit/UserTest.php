@@ -14,6 +14,8 @@ use Mothtrap\Serializer;
 use Mothtrap\Tests\Fixtures\AppObject;
 use Mothtrap\Tests\Fixtures\Customer;
 use Mothtrap\Tests\Fixtures\Order;
+use Mothtrap\Tests\Fixtures\Plan;
+use Mothtrap\Tests\Fixtures\UserId;
 use Mothtrap\Tests\Support\Schema;
 use Mothtrap\Transport\MemoryTransport;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -128,6 +130,91 @@ final class UserTest extends TestCase
         self::assertSame(['1', 'Bearer [Filtered]', '[Filtered]', self::EMAIL, 'CDMX'], [$user['id'] ?? null, $user['username'] ?? null, $user['name'] ?? null, $user['email'] ?? null, $user['data']['city'] ?? null]);
         self::assertSame(array_keys($credentials), array_keys($user['data']['login'] ?? []));
         self::assertSame(['[Filtered]', '[Filtered]', '[Filtered]'], [$user['data']['password'] ?? null, $user['data']['login']['password'] ?? null, $user['data']['deep']['deeper']['password'] ?? null]);
+    }
+
+    /**
+     * @return iterable<array{string, string}>
+     */
+    public static function textsWithACredential(): iterable
+    {
+        foreach ([
+            'https://TOKEN@github.com/acme/repo.git' => 'https://[Filtered]@github.com/acme/repo.git',
+            'git+https://TOKEN@gitlab.example.com' => 'git+https://[Filtered]@gitlab.example.com',
+            'https://TOKEN@sentinel.example.com/42' => 'https://[Filtered]@sentinel.example.com/42',
+            'https:\/\/TOKEN@github.com\/acme' => 'https:\/\/[Filtered]@github.com\/acme',
+            'https://TOKEN@localhost:8080/a@b' => 'https://[Filtered]@localhost:8080/a@b',
+            'admin:TOKEN@proxy.example.com:8080' => '[Filtered]@proxy.example.com:8080',
+            'admin:TOKEN@proxy:8080' => '[Filtered]@proxy:8080',
+            'use admin:abc@TOKEN@proxy now' => 'use [Filtered]@proxy now',
+            '//admin:TOKEN@proxy.example.com' => '//[Filtered]@proxy.example.com',
+            '//admin:TOKEN@proxy' => '//[Filtered]@proxy',
+            'TOKEN@github.com/acme/repo.git' => '[Filtered]/acme/repo.git',
+            'smtp://user@corp.com:TOKEN@mail.example.com' => 'smtp://[Filtered]@mail.example.com',
+            'smtp://user@corp:TOKEN@mail' => 'smtp://[Filtered]@mail',
+            'user@corp.com:TOKEN@mail' => '[Filtered]@mail',
+            'https://admin:abc@TOKEN@host.example.com' => 'https://[Filtered]@host.example.com',
+            'https://admin:abc@TOKEN@host/x' => 'https://[Filtered]@host/x',
+            'https%3A%2F%2Fadmin%3ATOKEN%40host' => '[Filtered]%40host',
+            'https%3a%2f%2fadmin%3aTOKEN%40host.example.com%2fx' => '[Filtered]%40host.example.com%2fx',
+            'admin%3ATOKEN%40host' => '[Filtered]%40host',
+            '/cb?next=https%3A%2F%2Fx.com%2Fr%3Ftoken%3DTOKEN%26u%3Da%40b.com' => '/cb?next=[Filtered]%40b.com',
+            '/cb?key2=TOKEN@b.com' => '/cb?key2=[Filtered]',
+            'TOKEN@github.com:acme/x' => '[Filtered]:acme/x',
+            'https://TOKEN:x-oauth-basic@github.com' => 'https://[Filtered]@github.com',
+            'https://TOK"EN,x@github.com' => 'https://[Filtered]@github.com',
+            'admin:TOK,EN@proxy' => '[Filtered]@proxy',
+            'to=admin:TOKEN%40proxy' => 'to=admin:[Filtered]%40proxy',
+            '["https://TOKEN@github.com"]' => '["https://[Filtered]@github.com"]',
+            'x="https://TOKEN@github.com",y' => 'x="https://[Filtered]@github.com",y',
+        ] as $text => $expected) {
+            yield $text => [$text, $expected];
+        }
+    }
+
+    #[DataProvider('textsWithACredential')]
+    public function test_a_credential_in_a_url_never_goes_out(string $text, string $expected): void
+    {
+        foreach ([[], ['scrub' => false]] as $options) {
+            $client = $this->client($options);
+            $client->getScope()->setUser(['id' => 1, 'name' => $text, 'link' => $text, 'login' => ['urls' => [$text]]]);
+            $user = $this->userOf($client);
+
+            self::assertSame(['id' => '1', 'name' => $expected, 'data' => ['link' => $expected, 'login' => ['urls' => [$expected]]]], $user);
+        }
+    }
+
+    public function test_a_bare_email_address_stays(): void
+    {
+        foreach ([
+            'ana@example.com', "o'brien@example.com", "jos\u{e9}luis@example.com", 'ana+news@mail.example.co.uk', 'mailto:ana@example.com', 'MAILTO:ana@example.com', 'ana%40example.com',
+            'Ana <ana@example.com>', 'Ana <ana@example.com>, Leo <leo@example.com>', 'a@example.com,b@example.com;c@example.com', '(ana@example.com)', '"ana@example.com"', "['ana@example.com','leo@example.com']",
+            '{"contact":"ana@example.com","city":"CDMX"}', '{"json":"{\\"contact\\":\\"ana@example.com\\"}"}', 'Email: ana@example.com.', 'Is it ana@example.com?', 'ana@example.com: hello', "ana@example.com\nleo@example.com",
+            'See https://example.com/a and ana@example.com', '@ana', 'ana @ example', 'a@b',
+        ] as $text) {
+            $client = $this->client();
+            $client->getScope()->setUser(['id' => 1, 'note' => $text]);
+
+            self::assertSame($text, $this->userOf($client)['data']['note'] ?? null);
+        }
+    }
+
+    /**
+     * Each text has many characters that can start a match.
+     */
+    public function test_the_rules_for_urls_need_linear_time(): void
+    {
+        $scrubber = (new Scrubber())->forUser();
+        foreach (['//', '@', '//a@', 'a:', 'a:b,', 'a:b@', '%40', '%3A', '%2F%2F', '%2F%2Fa%40', 'a@b.co,', 'a@b.co', 'a%40b.co', '"a@b.co"', '\\"', '/\\', "'", ' a:', '//a:b@c'] as $part) {
+            $times = [];
+            foreach ([20_000, 80_000] as $size) {
+                $text = str_repeat($part, intdiv($size, strlen($part)));
+                $start = hrtime(true);
+                $scrubber->scrubText($text);
+                $times[] = (hrtime(true) - $start) / 1e6;
+            }
+            // With quadratic time, this text needs seconds.
+            self::assertLessThan(250.0, $times[1], $part . ' ' . implode(' ', $times));
+        }
     }
 
     public function test_the_allow_list_applies_to_the_user(): void
@@ -272,6 +359,32 @@ final class UserTest extends TestCase
         // A user of the app with no id is the found user with more fields.
         $client->getScope()->setUser(['email' => self::EMAIL, 'plan' => 'pro']);
         self::assertEquals(['id' => '42', 'email' => self::EMAIL, 'ip_address' => '203.0.113.9', 'data' => ['plan' => 'pro']], $this->userOf($client));
+    }
+
+    public function test_an_object_as_a_field_gives_its_text(): void
+    {
+        $client = $this->client();
+        $send = fn(mixed $id): ?array => $this->userOf($client, ['user' => ['id' => $id, 'name' => 'Ana']]);
+
+        self::assertSame(['id' => 'u-1', 'name' => 'Ana'], $send(new UserId('u-1')));
+        self::assertSame(['id' => 'u-2', 'name' => 'Ana'], $send(new UserId('u-2')));
+        self::assertSame(['id' => 'pro', 'name' => 'Ana'], $send(Plan::Pro));
+        // Another object has no text, and its class name is not an id.
+        $model = (new Customer())->setRawAttributes(['id' => 7]);
+        foreach ([new UserId('broken'), new \stdClass(), $model, new \ArrayObject([1]), static fn(): int => 1] as $object) {
+            self::assertSame(['name' => 'Ana'], $send($object));
+        }
+        self::assertSame(['id' => '1', 'username' => 'pro', 'name' => '2026-01-02T03:04:05+00:00'], $this->userOf($client, ['user' => ['id' => 1, 'username' => Plan::Pro, 'name' => new \DateTimeImmutable('2026-01-02T03:04:05+00:00'), 'email' => $model]]));
+
+        // The id of the user object can also be an object.
+        $user = new \stdClass();
+        $user->id = new UserId('u-3');
+        self::assertSame(['id' => 'u-3'], $this->userOf($client, ['user' => $user]));
+
+        // Two objects with the same text are the same person.
+        $client->getScope()->setUser(['id' => new UserId('u-1'), 'plan' => Plan::Pro]);
+        self::assertSame(['id' => 'u-1', 'name' => 'Ana', 'data' => ['plan' => 'pro']], $send(new UserId('u-1')));
+        self::assertSame(['id' => 'u-2', 'name' => 'Ana'], $send(new UserId('u-2')));
     }
 
     public function test_null_removes_the_user(): void
