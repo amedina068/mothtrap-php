@@ -4,18 +4,24 @@ This page has the rules of the scrubber and of the user fields. [Privacy default
 
 ## The user
 
-`user` has `id` and the fields that your app adds, for example `plan`. A field that Mothtrap does not know goes to `user.data`, with these rules:
+Your app decides which user fields go out. The SDK sends each field that you give to `setUser()`, to `Scope::setUser()` or in the `user` of `captureEvent()`.
 
-| Field | Rule |
+| Field | Result |
 |---|---|
-| `email`, `work_email`, `correo` and similar names | They need `send_user_email`. |
-| `name`, `username`, `first_name`, `last_name`, `full_name`, `nickname`, `apellidos` and similar names | They need `send_user_name`, at each level. |
-| A name with the word `ip`, `ips`, `ipv4`, `ipv6`, `ip_address` or `remote_addr`, for example `last_login_ip` | It needs `send_user_ip`. |
-| `phone`, `mobile`, `address`, `street`, `birthday`, `birth_date`, `dob`, `telefono` and similar names | The value becomes `[Filtered]`, unless `scrub_allow` has the name. |
+| `id`, `email`, `username`, `name`, `ip_address` | They go out. A number becomes a string. |
+| Your own fields, for example `plan`, `phone` or `team` | They go to `user.data`. A nested array has 3 levels at most. |
+| A key of a credential, for example `password` or `api_token`, at each level | The value becomes `[Filtered]`. `scrub_allow` can keep the key. |
+| A text with a credential, for example a card number or a `Bearer` token | This part of the text becomes `[Filtered]`. |
+| An object, for example an Eloquent model, instead of the array | Only its id goes out. |
+| An Eloquent model in one of your fields | Its class name and its key go out. |
 
-- A nested `name` stays under `team`, `plan`, `company`, `organization`, `organisation`, `tenant`, `role`, `group`, `project`, `store`, `shop` and their plural forms.
-- The key rules of the scrubber apply to these fields also with `scrub` set to `false`.
-- If your app gives its own `data` in the user, only `email`, `name`, `username` and the IP address need their options there.
+- The rules for credentials apply to the user also with `scrub` set to `false`.
+- Write a phone number with its country code, for example `+52 55 1234 5678`. A number of 13 digits with no `+` can look like a card number.
+- If an integration finds the user, only the id goes out. `send_user_email` and `send_user_name` add the other fields. They have no effect on a user that your app gives.
+- With `send_user_ip`, the SDK adds the IP address of the request. If your app gives an `ip_address`, that address stays.
+- After `setUser(null)`, the event has no user and no IP address of the user.
+- `before_send` gets the final user and can change it.
+- The Mothtrap server has its own rules, and it can filter a value of `user.data` again.
 
 ## Exceptions
 
@@ -53,7 +59,7 @@ These keys stay:
 
 These rules apply to each text of the event: messages, tags, the transaction, the request, `extra`, the contexts, the breadcrumbs, `user.data` and the source lines.
 
-- Email addresses and card numbers.
+- Email addresses and card numbers. An email address in the user stays.
 - `Bearer` tokens, `Basic` credentials, JSON Web Tokens, Mothtrap keys, and bcrypt and Argon2 hashes.
 - The password in `scheme://user:password@host`.
 - AWS access key ids, Stripe keys and webhook secrets, GitHub tokens and Slack tokens.

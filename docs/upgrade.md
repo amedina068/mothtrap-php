@@ -2,6 +2,15 @@
 
 The [changelog](../CHANGELOG.md) has all the changes of each version.
 
+## From 0.8 to 0.9
+
+CAUTION: Look at each call of `setUser()` before you update. The SDK now sends each field that you give, also the email, the names, the phone number and the IP address. Version 0.8 removed these fields or replaced them with `[Filtered]`, unless an option was on.
+
+1. Find the calls of `setUser()`, and each `captureEvent()` with a `user`. Remove the fields that must not leave the app.
+2. If you give an email only because of `send_user_email`, you can remove this option. It has no effect on `setUser()` now. This is also true for `send_user_name`.
+3. If you use `send_user_ip` to send an `ip_address` that your app gives, you can remove the option. If you want the IP address of the request, keep it.
+4. If your code reads the user in `before_send`, expect the id as a string. A number was a number before.
+
 ## From 0.6 to 0.7 or later
 
 1. Look for a call of `set_error_handler()` that runs before `init()`. If your app has one, the SDK installs no error handler, and `capture_error_types` has no effect. The SDK writes no log line about this.

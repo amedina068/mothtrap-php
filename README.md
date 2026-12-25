@@ -56,6 +56,25 @@ foreach (Mothtrap::flush() as $result) {
 
 The message is in the issues of the project after some seconds. If it is not there, read [Troubleshooting](#troubleshooting). A new key works after about 10 seconds.
 
+## Identify the user
+
+Call `setUser()` after the login check of your app:
+
+```php
+use Mothtrap\Mothtrap;
+
+Mothtrap::setUser([
+    'id' => $user->id,
+    'username' => $user->username,
+]);
+```
+
+- Your app decides. Each field that you give goes out: `id`, `username`, `email`, `name`, `ip_address`, and your own fields, for example `plan`. No other option is necessary.
+- Passwords, tokens, API keys, card numbers and other credentials become `[Filtered]`.
+- An object, for example an Eloquent model, gives only its id. To send more, give an array.
+- `Mothtrap::setUser(null)` removes the user.
+- The SDK alone finds only the IP address of the request. It sends this address only with `send_user_ip`.
+
 ## Send events
 
 ```php
@@ -73,7 +92,6 @@ try {
 Mothtrap::captureMessage('Order {order} failed', Level::Warning, ['order' => $order->id]);
 
 Mothtrap::addBreadcrumb('Cart loaded', 'app');
-Mothtrap::setUser(['id' => $user->id]);
 Mothtrap::setTag('tenant', 'acme');
 
 // These changes apply only to the events in the callback.
@@ -90,7 +108,7 @@ Mothtrap::withScope(function (Scope $scope): void {
 | `captureMessage(string $message, Level\|string $level = Level::Info, array $params = []): ?string` | Sends a message. |
 | `captureEvent(array $event): ?string` | Sends an event in the shape of the protocol. The event must have a `message` or `exceptions`. |
 | `addBreadcrumb(string $message, string $category, string $type, Level $level, array $data)` | Adds a breadcrumb. |
-| `setUser()`, `setTag()`, `setContext()`, `setExtra()` | Change the scope of the next events. |
+| `setUser()`, `setTag()`, `setContext()`, `setExtra()` | Change the scope of the next events. See [Identify the user](#identify-the-user). |
 | `configureScope(callable $callback)` | Changes the scope with a callback. |
 | `withScope(callable $callback)` | Changes a copy of the scope, in the callback only. |
 | `flush(): array` | Sends the buffered events now. Returns one `SendResult` for each request. |
@@ -182,14 +200,14 @@ Give the options to `init()`. An unknown option throws an `InvalidArgumentExcept
 | `before_send` | `null` | `fn (array $event, ?Throwable $hint): ?array`. Changes the event, or returns `null` to drop it. If it throws, the SDK drops the event. |
 | `before_breadcrumb` | `null` | `fn (array $breadcrumb): ?array`. Changes the breadcrumb, or returns `null` to drop it. |
 | `max_breadcrumbs` | `50` | The breadcrumbs that an event keeps, from 0 to 100. |
-| `send_user_email` | `false` | Sends the email of the user. |
-| `send_user_name` | `false` | Sends the names of the user. |
-| `send_user_ip` | `false` | Sends the IP address of the user. |
+| `send_user_email` | `false` | Sends the email of a user that an integration finds. It has no effect on `setUser()`. |
+| `send_user_name` | `false` | Sends the names of a user that an integration finds. It has no effect on `setUser()`. |
+| `send_user_ip` | `false` | Sends the IP address of the request as `ip_address` of the user. |
 | `send_exception_properties` | `false` | Sends the public properties of an exception. See [Privacy defaults](#privacy-defaults). |
 | `request_body` | `never` | `never`, `small` (10 KiB or less) or `always` (64 KiB or less). The SDK never sends a file upload. |
 | `request_headers` | `[]` | More request headers to send. |
 | `include_frame_vars` | `false` | Sends the arguments of each call. They can have personal data. |
-| `scrub` | `true` | Replaces secrets with `[Filtered]` before the send. |
+| `scrub` | `true` | Replaces secrets with `[Filtered]` before the send. With `false`, only the user still has the rules for credentials. |
 | `scrub_fields` | `[]` | More key names to filter. |
 | `scrub_allow` | `[]` | Exact key names that the scrubber keeps, for example `cookie_consent`. |
 | `attach_stacktrace` | `false` | Adds the call stack to a message. |
@@ -254,14 +272,13 @@ If an event is missing, set `debug` to `true` and read the cause in the log.
 
 By default, the SDK does not send:
 
-- The email, the names and the IP address of the user.
+- The IP address of the user. The SDK sends the user fields that [your app gives](#identify-the-user).
 - The request body, the cookies and the environment variables.
 - The arguments of the calls and the public properties of an exception.
 - Request headers that are not in this list: `Accept`, `Accept-Language`, `Content-Type`, `Content-Length`, `Host`, `Origin`, `Referer`, `User-Agent` and `X-Request-Id`. `X-Forwarded-For` needs `send_user_ip`.
 
-The scrubber replaces passwords, tokens, API keys, card numbers and email addresses with `[Filtered]`, in keys and in text.
+The scrubber replaces passwords, tokens, API keys, card numbers and email addresses with `[Filtered]`, in keys and in text. In the user of the event, an email address stays.
 
-- The SDK sends each other field of the user, for example `plan`. A phone number, an address and a birth date become `[Filtered]`.
 - The scrubber cannot find each secret. It does not find a short token in a URL path, or an argument with no name in a command line. It also keeps the value of a key such as `card` or `salt`. Remove these values in `before_send`, or add the key to `scrub_fields`.
 - `scrub_allow` applies everywhere, also in the query and the body of a request. Never give it the name of a credential, for example `code`.
 - An exception property can have a name, a phone number or a bank account, and the scrubber does not know these values. Set `send_exception_properties` to `true` only if your exceptions have no such data.
@@ -315,7 +332,7 @@ The SDK writes its problems to the PHP error log with the prefix `[mothtrap]`. I
 
 | SDK | PHP | Protocol | Oldest Mothtrap server |
 |---|---|---|---|
-| 0.4 to 0.8 | 8.2, 8.3, 8.4, 8.5 | 1.3 | v0.4.0. Deploys need v0.6.0. |
+| 0.4 to 0.9 | 8.2, 8.3, 8.4, 8.5 | 1.3 | v0.4.0. Deploys need v0.6.0. |
 | 0.3 | 8.2, 8.3, 8.4, 8.5 | 1.2 | v0.4.0. Deploys need v0.6.0. |
 | 0.2 | 8.2, 8.3, 8.4, 8.5 | 1.1 | v0.4.0 |
 | 0.1 | 8.2, 8.3, 8.4, 8.5 | 1.0 | v0.4.0 |
