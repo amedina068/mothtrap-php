@@ -1135,7 +1135,7 @@ final class Client
         if (! is_array($user) || $user === []) {
             return $event;
         }
-        [$user, $moved] = (new UserFields($this->userScrubber()))->read($user);
+        [$user, $moved] = (new UserFields($this->userScrubber(), $this->options->hidesIpAddress()))->read($user);
         if ($moved !== []) {
             $this->added[] = array_map(static fn(string $name): array => ['user', 'data', $name], $moved);
         }

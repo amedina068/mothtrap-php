@@ -331,13 +331,14 @@ final class UserTest extends TestCase
         self::assertSame(['formatted' => 'Order [' . Order::class . '] failed', 'template' => 'Order {order} failed', 'params' => [$key]], $this->transport->events()[0]['message'] ?? null);
     }
 
-    public function test_the_user_that_the_sdk_finds_has_only_the_id(): void
+    public function test_the_user_that_the_sdk_finds_has_only_the_id_and_the_address(): void
     {
         $found = new FoundUser(42, self::EMAIL, 'ana1', 'Ana Ruiz', '203.0.113.9');
         $expected = [
-            [[], []],
-            [['send_user_email' => true], ['email' => self::EMAIL]],
-            [['send_user_name' => true], ['username' => 'ana1', 'name' => 'Ana Ruiz']],
+            [[], ['ip_address' => '203.0.113.9']],
+            [['send_user_ip' => false], []],
+            [['send_user_ip' => false, 'send_user_email' => true], ['email' => self::EMAIL]],
+            [['send_user_ip' => false, 'send_user_name' => true], ['username' => 'ana1', 'name' => 'Ana Ruiz']],
             [['send_user_ip' => true], ['ip_address' => '203.0.113.9']],
         ];
         foreach ($expected as [$options, $fields]) {

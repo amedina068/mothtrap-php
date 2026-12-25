@@ -146,15 +146,6 @@ final class PrivacyTest extends TestCase
         $this->assertNoSecret(['SIGVAL', 'OAUTHCODE', 'sess1', '123456', 'abc123', 'origin-pw', '203.0.113.9']);
     }
 
-    public function test_p3_the_forwarded_ip_is_sent_when_the_app_sends_the_ip(): void
-    {
-        $client = $this->client(['send_user_ip' => true]);
-        $request = (new RequestCollector($client->options))->collect(self::server());
-
-        self::assertNotNull($request);
-        self::assertSame('203.0.113.9', $request['request']['headers']['X-Forwarded-For']);
-    }
-
     public function test_p4_a_json_body_that_does_not_parse_is_scrubbed(): void
     {
         $client = $this->client();

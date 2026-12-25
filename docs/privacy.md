@@ -18,7 +18,8 @@ Your app decides which user fields go out. The SDK sends each field that you giv
 - The rules for credentials apply to the user also with `scrub` set to `false`.
 - Write a phone number with its country code, for example `+52 55 1234 5678`. A number of 13 digits with no `+` can look like a card number.
 - If an integration finds the user, only the id goes out. `send_user_email` and `send_user_name` add the other fields. They have no effect on a user that your app gives.
-- With `send_user_ip`, the SDK adds the IP address of the request. If your app gives an `ip_address`, that address stays.
+- In a web request, the SDK adds the IP address of the visitor from `REMOTE_ADDR`, also when the app gives no user. If your app gives an `ip_address`, that address stays. A command has no address.
+- With `send_user_ip` set to `false`, the SDK does not add the address. With a name such as `ip_address` in `scrub_fields`, no address goes out, also not the address that your app gives.
 - After `setUser(null)`, the event has no user and no IP address of the user.
 - `before_send` gets the final user and can change it.
 - The Mothtrap server has its own rules, and it can filter a value of `user.data` again.
@@ -32,7 +33,7 @@ With `send_exception_properties`, it also has the text, the numbers and the bool
 ## The request
 
 - `Authorization`, `Cookie`, `Set-Cookie` and `Proxy-Authorization` go out only if you add them to `request_headers`.
-- `X-Forwarded-For` goes out only with `send_user_ip`, or with its name in `request_headers`.
+- `X-Forwarded-For` goes out only with its name in `request_headers`.
 - `Referer`, `Origin`, the request URL and the URL of a breadcrumb get the URL rules. A long part of the path becomes `[Filtered]`: 32 or more letters, digits, `-` and `_`, with one digit or more. A UUID stays.
 
 ## Keys that the scrubber filters

@@ -73,7 +73,7 @@ Mothtrap::setUser([
 - Passwords, tokens, API keys, card numbers and other credentials become `[Filtered]`.
 - An object, for example an Eloquent model, gives only its id. To send more, give an array.
 - `Mothtrap::setUser(null)` removes the user.
-- The SDK alone finds only the IP address of the request. It sends this address only with `send_user_ip`.
+- In a web request, the SDK adds the IP address of the visitor. If you give an `ip_address`, your address stays.
 
 ## Send events
 
@@ -202,7 +202,7 @@ Give the options to `init()`. An unknown option throws an `InvalidArgumentExcept
 | `max_breadcrumbs` | `50` | The breadcrumbs that an event keeps, from 0 to 100. |
 | `send_user_email` | `false` | Sends the email of a user that an integration finds. It has no effect on `setUser()`. |
 | `send_user_name` | `false` | Sends the names of a user that an integration finds. It has no effect on `setUser()`. |
-| `send_user_ip` | `false` | Sends the IP address of the request as `ip_address` of the user. |
+| `send_user_ip` | `true` | Sends the IP address of the visitor, from `REMOTE_ADDR`, as `ip_address` of the user. |
 | `send_exception_properties` | `false` | Sends the public properties of an exception. See [Privacy defaults](#privacy-defaults). |
 | `request_body` | `never` | `never`, `small` (10 KiB or less) or `always` (64 KiB or less). The SDK never sends a file upload. |
 | `request_headers` | `[]` | More request headers to send. |
@@ -270,12 +270,13 @@ If an event is missing, set `debug` to `true` and read the cause in the log.
 
 ## Privacy defaults
 
+The SDK sends the user fields that [your app gives](#identify-the-user) and the IP address of the visitor. To keep the address out, set `send_user_ip` to `false`.
+
 By default, the SDK does not send:
 
-- The IP address of the user. The SDK sends the user fields that [your app gives](#identify-the-user).
 - The request body, the cookies and the environment variables.
 - The arguments of the calls and the public properties of an exception.
-- Request headers that are not in this list: `Accept`, `Accept-Language`, `Content-Type`, `Content-Length`, `Host`, `Origin`, `Referer`, `User-Agent` and `X-Request-Id`. `X-Forwarded-For` needs `send_user_ip`.
+- Request headers that are not in this list: `Accept`, `Accept-Language`, `Content-Type`, `Content-Length`, `Host`, `Origin`, `Referer`, `User-Agent` and `X-Request-Id`.
 
 The scrubber replaces passwords, tokens, API keys, card numbers and email addresses with `[Filtered]`, in keys and in text. In the user of the event, an email address stays.
 

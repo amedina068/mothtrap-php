@@ -9,9 +9,12 @@ All notable changes to `mothtrap/mothtrap-php` (formerly `rustybar/rustybar-php`
 ### Changed
 
 - **Look at each call of `setUser()` before you update.** Your app now decides which user fields go out. The SDK sends each field that you give: `id`, `email`, `username`, `name`, `ip_address`, and your own fields in `user.data`, for example `phone`. Before, the email, the names and the IP address disappeared with no notice, unless an option was on. A phone number, an address and a birth date became `[Filtered]`.
-- `send_user_email`, `send_user_name` and `send_user_ip` act only on the data that the SDK or an integration finds, for example the IP address of the request.
+- The events of a web request have the IP address of the visitor, also when there is no user. `send_user_ip` is now `true` by default, and `false` turns the address off.
+- `send_user_ip` does not send the header `X-Forwarded-For`. An app that needs it adds it to `request_headers`.
+- A name such as `ip_address` in `scrub_fields` keeps each address of the user out.
+- `send_user_email` and `send_user_name` act only on a user that an integration finds.
 - If your app gives an `ip_address`, the IP address of the request no longer replaces it.
-- `setUser(null)` removes the user from the next events. No integration adds another user, and `send_user_ip` adds no IP address.
+- `setUser(null)` removes the user from the next events. No integration adds another user or an IP address.
 - An id that is a number becomes a string.
 - The rules for credentials apply to all the fields of the user, also with `scrub` set to `false`. Passwords, tokens, API keys and card numbers become `[Filtered]`, also in nested fields.
 - A bare email address in the user stays. The login in a URL, or in `name:password@host`, becomes `[Filtered]`, also when it looks like an email address.

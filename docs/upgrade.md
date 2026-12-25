@@ -8,9 +8,10 @@ CAUTION: Look at each call of `setUser()` before you update. The SDK now sends e
 
 1. Find the calls of `setUser()`, and each `captureEvent()` with a `user`. Remove the fields that must not leave the app.
 2. If you give an email only because of `send_user_email`, you can remove this option. It has no effect on `setUser()` now. This is also true for `send_user_name`.
-3. If you use `send_user_ip` to send an `ip_address` that your app gives, you can remove the option. If you want the IP address of the request, keep it.
-4. If your code reads the user in `before_send`, expect the id as a string. A number was a number before.
-5. If your id is an object, give it `__toString()`, or give its value. The SDK omits an id with no text. Before, all these users had the class name as their id.
+3. The events of a web request now have the IP address of the visitor. If you do not want it, set `send_user_ip` to `false`.
+4. If you need the header `X-Forwarded-For`, add it to `request_headers`. `send_user_ip` does not send it now.
+5. If your code reads the user in `before_send`, expect the id as a string. A number was a number before.
+6. If your id is an object, give it `__toString()`, or give its value. The SDK omits an id with no text. Before, all these users had the class name as their id.
 
 ## From 0.6 to 0.7 or later
 

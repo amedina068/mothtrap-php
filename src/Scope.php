@@ -48,7 +48,7 @@ final class Scope
      * tokens and other credentials become [Filtered].
      *
      * An object, for example a model, gives only its id. Give null to remove
-     * the user: the next events have no user.
+     * the user: the next events have no user and no IP address.
      *
      * @param  array<string, mixed>|object|null  $user
      */

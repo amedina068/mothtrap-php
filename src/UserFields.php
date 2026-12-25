@@ -21,7 +21,13 @@ final class UserFields
     /** The fields that the protocol knows, with their largest number of characters. */
     private const FIELDS = ['id' => 128, 'email' => 256, 'username' => 128, 'name' => 256, 'ip_address' => 45];
 
-    public function __construct(private readonly Scrubber $scrubber) {}
+    /**
+     * @param  bool  $hidesIpAddress  See Options::hidesIpAddress().
+     */
+    public function __construct(
+        private readonly Scrubber $scrubber,
+        private readonly bool $hidesIpAddress = false,
+    ) {}
 
     /**
      * The user of an object, for example of an Eloquent model. The app did not
@@ -60,6 +66,9 @@ final class UserFields
         }
         // infer_ip is a field of the protocol for browsers.
         unset($user['infer_ip']);
+        if ($this->hidesIpAddress) {
+            unset($user['ip_address']);
+        }
         $out = [];
         foreach (self::FIELDS as $name => $max) {
             $value = $user[$name] ?? null;
