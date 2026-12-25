@@ -20,7 +20,7 @@ All notable changes to `mothtrap/mothtrap-php` (formerly `rustybar/rustybar-php`
 
 - `setUser()` accepts an object, for example an Eloquent model. Only the id goes out. To send more fields, give an array.
 - An Eloquent model in your own field of the user gives its class name and its key.
-- `id`, `email`, `username` and `name` accept an object with `__toString()` and a backed enum, for example an id as a value object. If another object is the value, the SDK omits the field.
+- `id`, `email`, `username` and `name` accept an object with `__toString()` and a backed enum, for example an id as a value object. If the value is another object, for example a model or a collection, the SDK omits the field.
 
 ## [0.8.1] - 2026-12-24
 

@@ -8,6 +8,7 @@ use BackedEnum;
 use DateTimeInterface;
 use Stringable;
 use Throwable;
+use Traversable;
 
 /**
  * Makes the user of an event. The app chose each field that comes here, or an
@@ -86,7 +87,8 @@ final class UserFields
     /**
      * The text of a value. An object of the app can be a value, for example an
      * id. Null for an array, for a boolean, and for an object with no text of
-     * its own. The text of a model has all its attributes, so it is null too.
+     * its own. The text of a model or of a collection has all its data, so it
+     * is null too.
      */
     public static function text(mixed $value): ?string
     {
@@ -95,11 +97,27 @@ final class UserFields
                 is_string($value), is_int($value), is_float($value) => (string) $value,
                 $value instanceof BackedEnum => (string) $value->value,
                 $value instanceof DateTimeInterface => $value->format(DateTimeInterface::RFC3339),
-                $value instanceof Stringable && ! $value instanceof Throwable && ! Serializer::isModel($value) => (string) $value,
+                $value instanceof Stringable => self::textOfObject($value),
                 default => null,
             };
         } catch (Throwable) {
             return null;
         }
+    }
+
+    /**
+     * The interfaces of an object do not tell if it is one value. A UUID and an
+     * amount can have jsonSerialize() and toArray(), the same as a collection.
+     * But the text of an object that holds data is JSON.
+     */
+    private static function textOfObject(Stringable $value): ?string
+    {
+        if ($value instanceof Traversable || $value instanceof Throwable || Serializer::isModel($value)) {
+            return null;
+        }
+        $text = (string) $value;
+        $isJson = in_array(ltrim($text)[0] ?? '', ['{', '['], true) && is_array(json_decode($text, true));
+
+        return $isJson ? null : $text;
     }
 }

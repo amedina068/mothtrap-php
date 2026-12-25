@@ -387,6 +387,59 @@ final class UserTest extends TestCase
         self::assertSame(['id' => 'u-2', 'name' => 'Ana'], $send(new UserId('u-2')));
     }
 
+    /**
+     * @return iterable<string, array{object, string|null}>
+     */
+    public static function objectsAsAName(): iterable
+    {
+        $object = static fn(string $text): object => new class ($text) implements \Stringable, \JsonSerializable {
+            public function __construct(private readonly string $text) {}
+
+            public function __toString(): string
+            {
+                return $this->text;
+            }
+
+            /**
+             * @return array<string, string>
+             */
+            public function toArray(): array
+            {
+                return ['text' => $this->text];
+            }
+
+            public function jsonSerialize(): string
+            {
+                return $this->text;
+            }
+        };
+        yield 'a UUID' => [Uuid::fromString('0190a5e2-7f3b-7c4a-9d2e-1f0a2b3c4d5e'), '0190a5e2-7f3b-7c4a-9d2e-1f0a2b3c4d5e'];
+        yield 'an amount' => [$object('12.50 MXN'), '12.50 MXN'];
+        yield 'an email address' => [$object(self::EMAIL), self::EMAIL];
+        yield 'a text in brackets' => [$object('[Ana]'), '[Ana]'];
+        yield 'an empty text' => [$object(''), ''];
+        yield 'data that gives JSON' => [$object(' {"id":7,"curp":"ROWA900101"}'), null];
+        yield 'a list that gives JSON' => [$object('[{"id":7,"curp":"ROWA900101"}]'), null];
+        yield 'an empty list' => [$object('[]'), null];
+        yield 'a collection' => [new class ([['curp' => 'ROWA900101']]) extends \ArrayIterator implements \Stringable {
+            public function __toString(): string
+            {
+                return 'ROWA900101';
+            }
+        }, null];
+    }
+
+    /**
+     * A collection of a framework has a text with all its rows.
+     */
+    #[DataProvider('objectsAsAName')]
+    public function test_only_an_object_that_is_one_value_gives_its_text(object $value, ?string $expected): void
+    {
+        $fields = $expected === null ? [] : ['name' => $expected];
+
+        self::assertSame(['id' => '1'] + $fields, $this->userOf($this->client(), ['user' => ['id' => 1, 'name' => $value]]));
+    }
+
     public function test_null_removes_the_user(): void
     {
         $client = $this->client(['send_user_ip' => true]);
