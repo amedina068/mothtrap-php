@@ -88,6 +88,9 @@ final class Serializer
 
     private int $nodes = 0;
 
+    /** True inside a ModelKeys. */
+    private bool $modelKeys = false;
+
     /** @var SplObjectStorage<object, true> */
     private SplObjectStorage $path;
 
@@ -218,6 +221,15 @@ final class Serializer
 
     private function serializeObject(object $value, int $depth): mixed
     {
+        if ($value instanceof ModelKeys) {
+            $before = $this->modelKeys;
+            $this->modelKeys = true;
+            try {
+                return $this->serializeObject($value->value, $depth);
+            } finally {
+                $this->modelKeys = $before;
+            }
+        }
         if ($value instanceof Closure) {
             return 'Closure';
         }
@@ -286,7 +298,8 @@ final class Serializer
 
     /**
      * - An Eloquent model gives its attributes, as the database has them. See
-     *   ModelAttributes for the values that become a marker.
+     *   ModelAttributes for the values that become a marker. Inside a
+     *   ModelKeys, it gives its class and its key.
      * - A Laravel collection or paginator gives its items.
      * - An object that hides data with its own code gives its class name. See
      *   MODEL_OUTPUT, LIST_OUTPUT and __debugInfo().
@@ -298,6 +311,11 @@ final class Serializer
     private function serializeData(object $value, int $depth): mixed
     {
         $class = self::className($value);
+        if ($this->modelKeys && self::isModel($value)) {
+            $key = ModelAttributes::key($value);
+
+            return $key === null ? '[' . $class . ']' : ['__class' => $class, 'id' => $this->serialize($key, $depth + 1)];
+        }
         $facts = self::$classes[$value::class] ??= self::inspect($value);
         if ($facts['private']) {
             return '[' . $class . ']';

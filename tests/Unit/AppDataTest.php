@@ -13,7 +13,6 @@ use Mothtrap\Scope;
 use Mothtrap\Scrubber;
 use Mothtrap\Tests\Support\Schema;
 use Mothtrap\Transport\MemoryTransport;
-use Mothtrap\UserFields;
 use PDO;
 use PDOException;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -135,101 +134,7 @@ final class AppDataTest extends TestCase
         $client->getScope()->setUser(['id' => 7, 'plan' => 'pro', 'team_id' => 3, 'api_token' => 'abc', 'data' => ['plan' => 'gold', 'age' => 5]]);
         $client->captureMessage('x');
 
-        self::assertEquals(['id' => 7, 'data' => ['plan' => 'gold', 'age' => 5, 'team_id' => 3, 'api_token' => '[Filtered]']], $this->lastEvent($client)['user']);
-        self::assertSame([], $this->logged);
-    }
-
-    public function test_the_personal_fields_obey_their_options_also_in_user_data(): void
-    {
-        $user = ['id' => 7, 'email' => 'ana@example.com', 'name' => 'Ana', 'ip' => '203.0.113.9', 'data' => ['userName' => 'ana1', 'ip_address' => '203.0.113.9', 'plan' => 'pro']];
-        $client = $this->client(['debug' => true]);
-        $client->getScope()->setUser($user);
-        $client->captureMessage('x');
-        $client->captureMessage('x');
-
-        self::assertSame(['id' => 7, 'data' => ['plan' => 'pro']], $this->lastEvent($client)['user']);
-        // One line for each field, one time for each process.
-        self::assertCount(5, $this->logged);
-        foreach (['send_user_email', 'send_user_name', 'send_user_ip'] as $option) {
-            self::assertStringContainsString($option, implode("\n", $this->logged));
-        }
-        self::assertStringNotContainsString('ana', strtolower(implode("\n", $this->logged)));
-
-        $client = $this->client(['send_user_name' => true, 'send_user_ip' => true]);
-        $client->getScope()->setUser($user);
-        $client->captureMessage('x');
-        self::assertEquals(['id' => 7, 'name' => 'Ana', 'data' => ['ip' => '203.0.113.9', 'userName' => 'ana1', 'ip_address' => '203.0.113.9', 'plan' => 'pro']], $this->lastEvent($client)['user']);
-        self::assertSame([], $this->logged);
-    }
-
-    /**
-     * @return iterable<string, array{string, string|null}>
-     */
-    public static function userFields(): iterable
-    {
-        foreach (['first_name', 'lastName', 'full-name', 'nickname', 'surname', 'display_name', 'user_name', 'apellidos'] as $name) {
-            yield $name => [$name, 'send_user_name'];
-        }
-        foreach (['phone', 'mobile', 'address', 'street', 'birthday', 'birth_date', 'dob', 'homeAddress', 'phone_number', 'address2', 'birthdate'] as $name) {
-            yield $name => [$name, 'scrub_allow'];
-        }
-        foreach (['last_login_ip', 'currentSignInIp', 'lastLoginIP', 'ips', 'ipv4', 'lastIPv6', 'ip-address', 'IPAddress', 'remote_addr', 'ip_country'] as $name) {
-            yield $name => [$name, 'send_user_ip'];
-        }
-        yield 'email_address' => ['email_address', 'send_user_email'];
-        foreach (['zip', 'shipping', 'tip', 'plan', 'plan_name', 'company_name', 'rename', 'phone_verified', 'address_id', 'tenant', 'description'] as $name) {
-            yield $name => [$name, null];
-        }
-    }
-
-    #[DataProvider('userFields')]
-    public function test_a_private_field_that_the_sdk_moves_needs_its_option(string $name, ?string $option): void
-    {
-        $user = ['id' => 7, $name => 'value-1'];
-        $client = $this->client(['debug' => true]);
-        $client->getScope()->setUser($user);
-        $client->captureMessage('x');
-        $data = $this->lastEvent($client)['user']['data'] ?? [];
-
-        self::assertSame(match ($option) {
-            null => [$name => 'value-1'],
-            'scrub_allow' => [$name => '[Filtered]'],
-            default => [],
-        }, $data);
-        self::assertCount($option === null ? 0 : 1, $this->logged);
-        self::assertStringContainsString((string) $option, $this->logged[0] ?? '');
-        self::assertStringContainsString($option === null ? '' : $name, $this->logged[0] ?? '');
-        self::assertStringNotContainsString('value-1', $this->logged[0] ?? '');
-
-        if ($option !== null) {
-            $client = $this->client(['debug' => true, $option => $option === 'scrub_allow' ? [$name] : true]);
-            $client->getScope()->setUser($user);
-            $client->captureMessage('x');
-            self::assertSame([$name => 'value-1'], $this->lastEvent($client)['user']['data']);
-            self::assertSame([], $this->logged);
-        }
-    }
-
-    public function test_a_private_field_inside_a_moved_field_obeys_the_same_rules(): void
-    {
-        $client = $this->client();
-        $client->getScope()->setUser(['id' => 7, 'plan' => ['name' => 'pro'], 'profile' => (object) ['firstName' => 'Ana', 'phone' => '55 1234', 'logins' => [['ip' => '203.0.113.9', 'n' => 1]]]]);
-        $client->captureMessage('x');
-
-        self::assertEquals([
-            'plan' => ['name' => 'pro'],
-            'profile' => ['__class' => 'stdClass', 'phone' => '[Filtered]', 'logins' => ['[Truncated]']],
-        ], $this->lastEvent($client)['user']['data']);
-    }
-
-    public function test_the_data_that_the_app_wrote_itself_stays(): void
-    {
-        $client = $this->client(['debug' => true]);
-        $data = ['first_name' => 'Ana', 'phone' => '55 1234', 'last_login_ip' => '203.0.113.9'];
-        $client->getScope()->setUser(['id' => 7, 'data' => $data]);
-        $client->captureMessage('x');
-
-        self::assertSame($data, $this->lastEvent($client)['user']['data']);
+        self::assertEquals(['id' => '7', 'data' => ['plan' => 'gold', 'age' => 5, 'team_id' => 3, 'api_token' => '[Filtered]']], $this->lastEvent($client)['user']);
         self::assertSame([], $this->logged);
     }
 
@@ -239,7 +144,7 @@ final class AppDataTest extends TestCase
         $client->getScope()->setUser(['id' => 7, 'infer_ip' => 'never']);
         $client->captureMessage('x');
 
-        self::assertSame(['id' => 7], $this->lastEvent($client)['user']);
+        self::assertSame(['id' => '7'], $this->lastEvent($client)['user']);
         self::assertSame([], $this->logged);
     }
 
@@ -309,7 +214,7 @@ final class AppDataTest extends TestCase
         $client->captureMessage('x');
         $event = $this->lastEvent($client);
 
-        self::assertSame('550e8400-e29b-41d4-a716-446655440000', $event['user']['data']['id']);
+        self::assertSame('550e8400-e29b-41d4-a716-446655440000', $event['user']['id']);
         self::assertLessThanOrEqual(101, count($event['user']['data']));
     }
 
@@ -360,6 +265,10 @@ final class AppDataTest extends TestCase
             self::assertCount(3, $this->transport->events());
             foreach ($this->transport->events() as $event) {
                 // The source lines of this file have the words of the test.
+                // An email address of the user can go out, so its start can too.
+                if (str_contains($secret, '@example.com')) {
+                    unset($event['user']);
+                }
                 array_walk_recursive($event, static function (mixed $value, int|string $key) use ($limit): void {
                     self::assertFalse(str_contains($key . (is_string($value) ? $value : ''), 'éé') && str_contains($key . (is_string($value) ? $value : ''), 'PRI'), "{$key} with {$limit}");
                 });
@@ -459,20 +368,6 @@ final class AppDataTest extends TestCase
         self::assertSame('x[Filtered]', $scrubber->scrubText('x4111-1111-1111-1111'));
     }
 
-    public function test_a_nested_name_stays_only_under_a_group_or_a_product(): void
-    {
-        $fields = ['profile' => ['name' => 'Ana'], 'emergency_contact' => ['name' => 'Ana', 'relation' => 'sister'], 'contacts' => [['name' => 'Ana', 'n' => 1]], 'team' => ['name' => 'Core', 'owner' => ['name' => 'Ana', 'id' => 5]],
-            'currentTeam' => ['name' => 'Core'], 'companies' => [['name' => 'Acme']], 'team_owner' => ['name' => 'Ana', 'id' => 5]];
-        $kept = ['profile' => [], 'emergency_contact' => ['relation' => 'sister'], 'contacts' => [['n' => 1]], 'team' => ['name' => 'Core', 'owner' => ['id' => 5]],
-            'currentTeam' => ['name' => 'Core'], 'companies' => [['name' => 'Acme']], 'team_owner' => ['id' => 5]];
-
-        self::assertSame($kept, (new UserFields(new Options(), new Scrubber()))->filterMoved($fields));
-        self::assertSame($fields, (new UserFields(new Options(['send_user_name' => true]), new Scrubber()))->filterMoved($fields));
-        foreach (['team', 'plan', 'company', 'organization', 'organisation', 'tenant', 'role', 'group', 'project', 'store', 'shop', 'teams', 'plans', 'companies', 'organizations', 'organisations', 'tenants', 'roles', 'groups', 'projects', 'stores', 'shops'] as $parent) {
-            self::assertSame([$parent => ['name' => 'x']], (new UserFields(new Options(), new Scrubber()))->filterMoved([$parent => ['name' => 'x']]), $parent);
-        }
-    }
-
     public function test_a_long_text_with_no_secret_has_the_same_cut_as_before(): void
     {
         $text = str_repeat('A usual text, ñ. ', 1000);
@@ -484,16 +379,16 @@ final class AppDataTest extends TestCase
         self::assertSame(['a' => mb_substr($text, 0, 1021) . '...'], $event['extra'] ?? null);
     }
 
-    public function test_the_moved_user_fields_have_the_key_rules_also_with_no_scrubber(): void
+    public function test_a_credential_of_the_user_never_goes_out_also_with_no_scrubber(): void
     {
         $client = $this->client(['scrub' => false]);
         $client->captureMessage('a', fields: [
-            'user' => ['id' => 1, 'plan' => 'pro', 'api_token' => 'x', 'card' => ['pin2' => 'x'], 'data' => ['remember_token' => 'the app wrote this']],
+            'user' => ['id' => 1, 'plan' => 'pro', 'api_token' => 'x', 'card' => ['pin2' => 'x'], 'data' => ['remember_token' => 'x']],
             'extra' => ['token' => 'the app turned the scrubber off'],
         ]);
         $event = $this->lastEvent($client);
 
-        self::assertEquals(['id' => 1, 'data' => ['plan' => 'pro', 'api_token' => '[Filtered]', 'card' => ['pin2' => '[Filtered]'], 'remember_token' => 'the app wrote this']], $event['user'] ?? null);
+        self::assertEquals(['id' => '1', 'data' => ['plan' => 'pro', 'api_token' => '[Filtered]', 'card' => ['pin2' => '[Filtered]'], 'remember_token' => '[Filtered]']], $event['user'] ?? null);
         self::assertSame(['token' => 'the app turned the scrubber off'], $event['extra'] ?? null);
     }
 

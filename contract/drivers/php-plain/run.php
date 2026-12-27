@@ -255,14 +255,15 @@ $scenarios = [
         $client->flush();
     },
     'user_default' => static function (): void {
+        // The app did not choose the fields of an object, so only its id goes out.
         $client = client();
-        $client->getScope()->setUser(['id' => 42, 'email' => 'ana@example.com', 'name' => 'Ana']);
+        $client->getScope()->setUser((object) ['id' => 42, 'email' => 'ana@example.com', 'name' => 'Ana']);
         $client->captureMessage('User check');
         $client->flush();
     },
     'user_opt_in' => static function (): void {
-        $client = client(['send_user_email' => true]);
-        $client->getScope()->setUser(['id' => 42, 'email' => 'ana@example.com', 'name' => 'Ana']);
+        $client = client();
+        $client->getScope()->setUser(['id' => 42, 'email' => 'ana@example.com']);
         $client->captureMessage('User check');
         $client->flush();
     },

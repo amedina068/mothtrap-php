@@ -4,6 +4,44 @@ All notable changes to `mothtrap/mothtrap-php` (formerly `rustybar/rustybar-php`
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-24
+
+### Changed
+
+- **Look at each call of `setUser()` before you update.** Your app now decides which user fields go out. The SDK sends each field that you give: `id`, `email`, `username`, `name`, `ip_address`, and your own fields in `user.data`, for example `phone`. Before, the email, the names and the IP address disappeared with no notice, unless an option was on. A phone number, an address and a birth date became `[Filtered]`.
+- The events of a web request have the IP address of the visitor, also when there is no user. `send_user_ip` is now `true` by default, and `false` turns the address off.
+- `send_user_ip` does not send the header `X-Forwarded-For`. An app that needs it adds it to `request_headers`.
+- A name such as `ip_address` in `scrub_fields` keeps each address of the user out.
+- `send_user_email` and `send_user_name` act only on a user that an integration finds.
+- If your app gives an `ip_address`, the IP address of the request no longer replaces it.
+- `setUser(null)` removes the user from the next events. No integration adds another user or an IP address.
+- An id that is a number becomes a string.
+- The rules for credentials apply to all the fields of the user, also with `scrub` set to `false`. Passwords, tokens, API keys and card numbers become `[Filtered]`, also in nested fields.
+- A bare email address in the user stays. The login in a URL, or in `name:password@host`, becomes `[Filtered]`, also when it looks like an email address.
+
+### Added
+
+- `setUser()` accepts an object, for example an Eloquent model. Only the id goes out. To send more fields, give an array.
+- An Eloquent model in your own field of the user gives its class name and its key.
+- `id`, `email`, `username` and `name` accept an object with `__toString()` and a backed enum, for example an id as a value object. If the value is another object, for example a model or a collection, the SDK omits the field.
+
+## [0.8.1] - 2026-12-24
+
+### Security
+
+- A small JSON text can no longer use all the memory of a request. Before, JSON strings in JSON strings with about 24 levels (3 KB) became two times longer at each level, if the innermost text had a secret. If the scrubber makes such a string more than 4 times longer, the string becomes `[Filtered]`. Versions 0.6.0 to 0.8.0 have this fault. Update if your app adds texts of its users to the events.
+- The scrubber also reads the value of a key that is not sensitive. Before, a secret in such a value stayed in the event, for example `url='https://host/?api_key=x&password=y'`, `{"url":"https:\/\/host\/?password=y"}` and JSON text in a JSON string.
+
+### Fixed
+
+- The events arrive when a shutdown function of the app calls `exit()` or throws. The SDK then sends them when PHP destroys its objects. Before, all the events of the process were lost. The exception of the shutdown function also makes an event.
+- A memory limit error arrives when many small strings fill the memory. Before, the SDK had no memory to load one of its classes.
+- An `E_USER_ERROR` or an `E_RECOVERABLE_ERROR` that ends the script makes an event, also with no `capture_error_types`. If a handler of the app handles the error, it makes no event. If the handler captures an `ErrorException` for it, there is one event.
+- The scrubber keeps a number that starts with `20`, for example the date `2026-12-24 102030457`. No card starts with `20`.
+- The scrubber keeps `className`, `businessName`, `processName`, `goodsName`, `adsNumber` and similar names. Before, `ssn` and `dsn` matched in the middle of a key. Now they match at the start of a part of the key, and in other places when no vowel follows, for example `userssn`, `ssn_last4` and `mysqldsnurl`.
+- The scrubber keeps `authentic`, `authenticity`, `possession`, `assessId`, `secretary`, `secretaria`, `secretario` and `secretariat`. `secretary_token` stays filtered.
+- If a log message has one of these names or values, its text can change, and Mothtrap can make a new issue one time.
+
 ## [0.8.0] - 2026-12-24
 
 ### Changed

@@ -23,7 +23,7 @@ final class Options implements \JsonSerializable
 {
     public const DEFAULT_HEADERS = [
         'Accept', 'Accept-Language', 'Content-Type', 'Content-Length', 'Host', 'Origin',
-        'Referer', 'User-Agent', 'X-Request-Id', 'X-Forwarded-For',
+        'Referer', 'User-Agent', 'X-Request-Id',
     ];
 
     /**
@@ -237,7 +237,7 @@ final class Options implements \JsonSerializable
         $this->problems = $problems;
         $this->maxBreadcrumbs = max(0, min(100, self::int($options, 'max_breadcrumbs', 50)));
         $this->sendUserEmail = self::bool($options, 'send_user_email', false);
-        $this->sendUserIp = self::bool($options, 'send_user_ip', false);
+        $this->sendUserIp = self::bool($options, 'send_user_ip', true);
         $this->sendUserName = self::bool($options, 'send_user_name', false);
         $this->sendExceptionProperties = self::bool($options, 'send_exception_properties', false);
         $this->collectRequest = self::bool($options, 'collect_request', true);
@@ -478,6 +478,26 @@ final class Options implements \JsonSerializable
             'strtolower',
             [...self::DEFAULT_HEADERS, ...$this->requestHeaders],
         )));
+    }
+
+    /**
+     * True when scrub_fields has a name for an IP address, for example
+     * ip_address or client_ip. Then no address of a user goes out.
+     *
+     * @internal
+     */
+    public function hidesIpAddress(): bool
+    {
+        foreach ($this->scrubFields as $word) {
+            $name = Scrubber::splitKey($word);
+            // The first two are the rule of scrub_fields for each other key.
+            if ($name !== '' && (str_contains('ip_address', $name) || str_contains('ipaddress', $name)
+                || preg_match('~(?<![a-z])(?:ip(?![a-z])|ip_?addr|remote_?addr)~', $name) === 1)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Mothtrap\Tests\Unit;
 
+use Closure;
 use Mothtrap\Scrubber;
 use Mothtrap\Tests\Fixtures\ReferenceScrubber;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -107,6 +108,34 @@ final class ScrubberTest extends TestCase
         }
     }
 
+    public function test_a_word_in_the_middle_of_a_usual_name_does_not_filter_it(): void
+    {
+        $scrubber = new Scrubber();
+        $sent = [
+            // ssn
+            'className', 'classname', 'class_name', 'classNames', 'CLASSNAME', 'businessName', 'processName', 'accessNumber', 'passName', 'addressNumber', 'witnessName',
+            // dsn
+            'goodsName', 'fieldsName', 'fieldsname', 'recordsNumber', 'adsNumber', 'kidsName', 'accessnumber', 'fieldsnumber', 'classnotes', 'witnesskey', 'carelessness', 'cssName', 'rssName',
+            // auth, sessid and session
+            'authentic', 'isAuthentic', 'authenticityScore', 'assessId', 'assessID', 'riskAssessId', 'possession', 'ballPossession',
+            // secret
+            'secretary', 'Secretary', 'secretaries', 'secretaryName', 'secretary_id', 'secretaria', 'secretarias', 'secretario', 'secretarios', 'SECRETARIO', 'secretariat', 'secretariats',
+            'subsecretaria', 'secretaria[nombre]', 'secretariaNombre', 'secretary2',
+        ];
+        $filtered = [
+            'ssn', 'user_ssn', 'userSsn', 'userSSN', 'user[ssn]', 'ssn2', 'ssnNumber', 'ssn_last4', 'last4SSN', 'SSNs', 'SSNo', 'SSNumber', 'authorssn',
+            // A part starts or ends with the word.
+            'userssn', 'last4ssn', 'ssnlast4', 'ssnhash', 'userssns', 'USERSSN', 'userssnlast4', 'customerssnnumber', 'customerssnid', 'DBSSNID', 'mysqldsnid', 'patientssnhash', 'USERSSNENCRYPTED', 'mysqldsnurl', 'sentrydsnurl', 'CANVASSESSID', 'atlassessid', 'riskassessid', 'mysqldsn', 'MYSQLDSN', 'dbdsn', 'dsnurl', 'replicadsns', 'form[userssn]',
+            'dsn', 'DSNs', 'sentry_dsn', 'SENTRY_DSN', 'databaseDsn', 'dsnUrl', 'db[dsn]', 'dsn2',
+            'auth', 'authentication', 'authenticated', 'authenticator', 'authenticity_token', 'authentification', 'PHPSESSID', 'sessid', 'assess_session', 'posSession', 'pos_session', 'possession_token',
+            'secret', 'secretary_token', 'secretaryToken', 'secretaria_password', 'secretaria[clave]', 'secretaryname', 'secretariado', 'secretAries', 'secret_arial', 'client_secretary_secret',
+        ];
+        foreach ([[$sent, false], [$filtered, true]] as [$keys, $expected]) {
+            self::assertSame([], array_values(array_filter($keys, static fn(string $key): bool => $scrubber->isSensitive($key) !== $expected)));
+        }
+        self::assertSame("className='App' ssn='[Filtered]'", $scrubber->scrubText("className='App' ssn='123'"));
+    }
+
     public function test_the_parent_tells_if_a_code_or_a_key_is_a_usual_word(): void
     {
         self::assertSame([
@@ -169,21 +198,38 @@ final class ScrubberTest extends TestCase
         $scrubber = new Scrubber();
         $row = '{"country":{"code":"MX"},"coupon":{"code":"S1"},"errors":[[{"code":"E1"}]],"n":[1,2,3]},';
         foreach ([$row, '[', '{"country":', ']', '{"a":[', '{}[]'] as $part) {
-            $times = [];
-            foreach ([250_000, 1_000_000] as $bytes) {
-                $text = '[' . str_repeat($part, intdiv($bytes, strlen($part)));
-                $best = INF;
-                for ($i = 0; $i < 3; $i++) {
-                    $start = hrtime(true);
-                    $scrubber->filterJsonKeys($text);
-                    $best = min($best, (hrtime(true) - $start) / 1e9);
-                }
-                $times[] = $best;
-            }
-            self::assertLessThan(1.5, $times[1], $part);
-            // Four times the text costs about four times the time.
-            self::assertLessThan(10 * $times[0] + 0.01, $times[1], $part);
+            self::assertLinear($scrubber->filterJsonKeys(...), '[', $part, 100_000);
         }
+    }
+
+    /**
+     * Reads a text and a text that is 8 times longer. A linear rule needs about
+     * 8 times the time, and a rule with two loops 64 times. A busy computer can
+     * stop one run, so the test takes the processor time and tries again.
+     *
+     * @param  Closure(string): string  $rule
+     */
+    private static function assertLinear(Closure $rule, string $start, string $part, int $bytes): void
+    {
+        $ratios = [];
+        for ($try = 0; $try < 10; $try++) {
+            $times = [];
+            foreach ([$bytes, 8 * $bytes] as $size) {
+                $text = $start . str_repeat($part, intdiv($size, strlen($part)));
+                $before = getrusage();
+                $rule($text);
+                $after = getrusage();
+                self::assertIsArray($before);
+                self::assertIsArray($after);
+                $times[] = ($after['ru_utime.tv_sec'] - $before['ru_utime.tv_sec']) * 1000 + ($after['ru_utime.tv_usec'] - $before['ru_utime.tv_usec']) / 1000;
+            }
+            // Very short times are not exact, so the limit has 5 ms more.
+            if ($times[1] < 24 * $times[0] + 5) {
+                return;
+            }
+            $ratios[] = round($times[1] / max($times[0], 0.001));
+        }
+        self::fail($part . ' is not linear. The ratios of the times are ' . implode(', ', $ratios));
     }
 
     /**
@@ -216,23 +262,177 @@ final class ScrubberTest extends TestCase
         }
     }
 
+    /**
+     * @return iterable<string, array{string}>
+     */
+    public static function textsWithAUrlAsAValue(): iterable
+    {
+        $url = 'https://api.example.com/v1?page=2&api_key=PRIVATE1&password=PRIVATE2';
+        $json = str_replace('/', '\/', $url);
+        yield 'a quoted value' => ["401, message='Unauthorized', url='{$url}'"];
+        yield 'a named argument' => ["call(url=\"{$url}\")"];
+        yield 'JSON' => ['{"url": "' . $url . '"}'];
+        yield 'JSON with escaped slashes' => ['{"url":"' . $json . '"}'];
+        yield 'JSON after a text' => ['The server answered {"url":"' . $json . '"}'];
+        yield 'JSON in JSON' => ['Body: ' . json_encode(['data' => json_encode(['url' => $url])])];
+        yield 'JSON in JSON in JSON' => ['Body: ' . json_encode([json_encode(['data' => json_encode(['url' => $url])])])];
+        yield 'no quotes' => ["url={$url} failed"];
+        yield 'single quotes and a colon' => ["{'url': '{$url}'}"];
+        yield 'a name with no quotes and a colon' => ["url: '{$url}'"];
+        yield 'a URL in a URL' => ["url=https://a.example.com/?next={$url}"];
+        yield 'an array of PHP' => ["array ( 'url' => '{$url}', )"];
+        yield 'a pair in a text' => ["error=\"login failed, password='PRIVATE1' token='PRIVATE2'\""];
+        yield 'an array in a text of PHP' => ["'body' => \"array ( 'password' => 'PRIVATE1', 'token' => 'PRIVATE2')\""];
+        yield 'a text that is cut' => ["url='{$url}"];
+    }
+
+    #[DataProvider('textsWithAUrlAsAValue')]
+    public function test_the_rules_also_read_the_value_of_a_usual_key(string $text): void
+    {
+        $scrubber = new Scrubber();
+        foreach ([$scrubber->scrubText($text), $scrubber->scrubDeep(['a' => $text])['a'] ?? null, $scrubber->scrubBody($text)] as $clean) {
+            self::assertIsString($clean);
+            self::assertStringNotContainsString('PRIVATE', $clean);
+            self::assertStringContainsString('[Filtered]', $clean);
+        }
+    }
+
+    /**
+     * @return iterable<array{string, string}>
+     */
+    public static function valuesNextToASecret(): iterable
+    {
+        // An empty value at the end of another value does not take the next quote.
+        yield ['GET failed url="https://h.test/reset?token=" password="hunter2"', 'GET failed url="https://h.test/reset?token=" password="[Filtered]"'];
+        yield ['Request: {"url":"https://h.test/?token=","password":"hunter2"}', 'Request: {"url":"https://h.test/?token=","password":"[Filtered]"}'];
+        yield ['Request: {"query":"a=1&session=","api_key":"hunter2"}', 'Request: {"query":"a=1&session=","api_key":"[Filtered]"}'];
+        yield ["call(url='https://h.test/?token=', secret='hunter2')", "call(url='https://h.test/?token=', secret='[Filtered]')"];
+        yield ['url="https://h.test/reset?token=" status="500"', 'url="https://h.test/reset?token=" status="500"'];
+        yield ["url='https://h.test/?token=' for 'ana' failed", "url='https://h.test/?token=' for 'ana' failed"];
+        // A quote with a backslash, and an end quote with fewer or none.
+        yield ['Login failed: password=\"hunter2"', 'Login failed: password=\"[Filtered]"'];
+        yield ['password=\"hunter2" token="hunter2"', 'password=\"[Filtered]" token="[Filtered]"'];
+        yield ['login password=\"hunter2 failed', 'login password=\"[Filtered] failed'];
+        yield ['login password=\"hunter2\" failed', 'login password=\"[Filtered]\" failed'];
+        yield ['Bad log: {"body":"{\"x\":\"{\\\\\"password\\\\\":\\\\\"hun","token":"hunter2"}', 'Bad log: {"body":"{\"x\":\"{\\\\\"password\\\\\":\\\\\"[Filtered]","token":"[Filtered]"}'];
+    }
+
+    #[DataProvider('valuesNextToASecret')]
+    public function test_a_value_ends_at_its_own_quote(string $text, string $expected): void
+    {
+        $scrubber = new Scrubber();
+
+        self::assertSame($expected, $scrubber->scrubText($text));
+        self::assertSame($expected, $scrubber->scrubText($expected), 'The rules do not change their own result.');
+    }
+
+    public function test_the_rules_write_the_text_after_a_backslash_one_time(): void
+    {
+        $text = '{"error":"\"code\": a--password=code==\\\\\"hunter2\\\\\""}';
+
+        self::assertSame(
+            ['a' => '{"error":"\"code\": a--password=[Filtered]\\\\\"hunter2\\\\\""}'],
+            (new Scrubber())->scrubDeep(['a' => $text]),
+        );
+    }
+
+    public function test_a_parameter_with_an_open_quote_is_filtered(): void
+    {
+        $scrubber = new Scrubber();
+
+        self::assertSame('https://h.test/search?q=[Filtered]', $scrubber->scrubUrl('https://h.test/search?q=password%3D%5C%22hunter2'));
+        self::assertSame('log=[Filtered]&b=1', $scrubber->scrubBody('log=login+password=\"hunter2&b=1'));
+    }
+
+    /**
+     * Makes texts with keys, values in values, JSON in JSON, empty values, cuts
+     * and backslashes. Each secret has its own number. The scrubber must remove
+     * each secret that the rules of version 0.8.0 remove.
+     */
+    public function test_the_rules_for_a_value_in_a_value_show_no_other_secret(): void
+    {
+        mt_srand(20261224);
+        $scrubber = new Scrubber();
+        $pick = static fn(array $list): string => $list[mt_rand(0, count($list) - 1)];
+        $number = 0;
+        $leaf = static function () use ($pick, &$number): string {
+            $around = ['', '', '', '', '"', "'", '\\', '\\\\', '\"', "\\'", ' ', '&', '=', '{', ']', '<', "\n", "\x7F", '=>', '--token ', 'https://h.test/?code=', ', '];
+
+            return mt_rand(0, 4) === 0 ? '' : $pick($around) . 'SECRET' . ++$number . 'E' . $pick($around);
+        };
+        $make = static function (int $depth) use (&$make, $pick, $leaf): string {
+            if ($depth === 0) {
+                return $leaf();
+            }
+            $values = [];
+            for ($count = mt_rand(1, 3); $count > 0; $count--) {
+                $isSecret = mt_rand(0, 1) === 1;
+                $value = $make($isSecret ? 0 : $depth - 1);
+                $values[$pick($isSecret ? ['password', 'token', 'api_key', 'DB_PASS', 'code', 'user[password]'] : ['url', 'a', 'data', 'message', 'country', 'user_id'])]
+                    = mt_rand(0, 4) === 0 ? substr($value, 0, mt_rand(0, strlen($value))) : $value;
+            }
+            $form = mt_rand(0, 7);
+            if ($form < 3) {
+                $json = (string) json_encode($values, JSON_INVALID_UTF8_SUBSTITUTE | ($form === 1 ? JSON_UNESCAPED_SLASHES : 0));
+
+                return $form === 2 ? 'got ' . json_encode($json) : $json;
+            }
+            $pairs = [];
+            foreach ($values as $key => $value) {
+                $pairs[] = match ($form) {
+                    3 => $key . '="' . addcslashes($value, '"\\') . '"',
+                    4 => $key . "='" . $value . "'",
+                    5 => "'{$key}' => " . var_export($value, true),
+                    6 => $key . '=' . $value,
+                    default => $key . '=\"' . $value . $pick(['\"', '"', '']),
+                };
+            }
+
+            return ($form === 6 ? 'https://h.test/?' : '') . implode($form === 6 ? '&' : $pick([' ', ', ']), $pairs);
+        };
+        $removed = $more = 0;
+        for ($sample = 0; $sample < 8_000; $sample++) {
+            $text = $make(mt_rand(1, 3));
+            $text = mt_rand(0, 2) === 0 ? substr($text, 0, mt_rand(0, strlen($text))) : $text;
+            $reference = ReferenceScrubber::scrubTextAs080($text, $scrubber);
+            $clean = $scrubber->scrubText($text);
+            preg_match_all('/SECRET\d+E/', $reference, $before);
+            preg_match_all('/SECRET\d+E/', $clean, $after);
+            $shown = array_diff_key(array_count_values($after[0]), array_count_values($before[0]));
+            self::assertSame([], $shown, json_encode([$text, $reference, $clean], JSON_INVALID_UTF8_SUBSTITUTE | JSON_PRETTY_PRINT) ?: '');
+            self::assertStringNotContainsString(Scrubber::NOT_SCRUBBED, $clean);
+            self::assertStringNotContainsString("\x1C", $clean);
+            $removed += preg_match_all('/SECRET\d+E/', $text) - count($after[0]);
+            $more += count($before[0]) - count($after[0]);
+        }
+        self::assertGreaterThan(5_000, $removed);
+        self::assertGreaterThan(1_000, $more);
+    }
+
+    public function test_the_text_around_a_secret_in_a_value_stays(): void
+    {
+        $scrubber = new Scrubber();
+        self::assertSame("url='https://a.example.com/?page=2&api_key=[Filtered]&sort=asc' failed", $scrubber->scrubText("url='https://a.example.com/?page=2&api_key=x&sort=asc' failed"));
+        // The JSON text stays valid.
+        $json = json_encode(['data' => json_encode(['url' => 'https://a.example.com/?api_key=x', 'n' => 1])]);
+        self::assertSame('x ' . str_replace('api_key=x', 'api_key=[Filtered]', (string) $json), $scrubber->scrubText('x ' . $json));
+        // A sensitive key hides its full value.
+        self::assertSame('password="[Filtered]" a="b"', $scrubber->scrubText('password="x y=\'z\'" a="b"'));
+    }
+
+    public function test_the_rules_for_a_value_in_a_value_are_linear(): void
+    {
+        $scrubber = new Scrubber();
+        foreach (['a=', 'a="', "a='", 'a="b=\'', 'a=\\"', 'a="\\', '"a":"', '\\"a\\":\\"', 'url=https://a/?', "'a' => '", "'a' => \"b' => '", 'password="', 'password=\\"', "'password' => '", "'password' => \"b' => '"] as $part) {
+            self::assertLinear($scrubber->scrubText(...), '', $part, 25_000);
+        }
+    }
+
     public function test_the_rule_for_escaped_urls_is_linear(): void
     {
         $scrubber = new Scrubber();
         foreach (['https:\/\/', 'a:\/\/b:', 'https:\/\/bob:pw@host ', ':' . str_repeat('\\', 400), '\\', 'a'] as $part) {
-            $times = [];
-            foreach ([250_000, 1_000_000] as $bytes) {
-                $text = 'x:\/\/b' . str_repeat($part, intdiv($bytes, strlen($part)));
-                $best = INF;
-                for ($i = 0; $i < 3; $i++) {
-                    $start = hrtime(true);
-                    $scrubber->scrubText($text);
-                    $best = min($best, (hrtime(true) - $start) / 1e9);
-                }
-                $times[] = $best;
-            }
-            // Four times the text costs about four times the time.
-            self::assertLessThan(10 * $times[0] + 0.01, $times[1], substr($part, 0, 20));
+            self::assertLinear($scrubber->scrubText(...), 'x:\/\/b', $part, 125_000);
         }
     }
 
@@ -303,6 +503,16 @@ final class ScrubberTest extends TestCase
                 self::assertSame($text, $scrubber->scrubText($text));
             }
         }
+    }
+
+    public function test_a_date_with_a_time_is_not_a_card_number(): void
+    {
+        // The digits of these texts pass the check of a card number.
+        foreach (['2026-12-24 102030457', '202612241020302', 'export-2026-12-24 1020302.csv'] as $text) {
+            self::assertSame($text, (new Scrubber())->scrubText($text));
+        }
+        // Cards also start with 22.
+        self::assertSame('card [Filtered]', (new Scrubber())->scrubText('card 2223 0000 4840 0011'));
     }
 
     public function test_it_filters_card_numbers_that_pass_luhn(): void
@@ -463,9 +673,10 @@ final class ScrubberTest extends TestCase
 
     /**
      * The faster patterns must find each secret that the patterns of version
-     * 0.4.0 found. The samples join pieces that the patterns look for.
+     * 0.4.0 found. The samples join pieces that the patterns look for. A later
+     * version can only filter more, for example in the value of a usual key.
      */
-    public function test_the_text_rules_give_the_same_text_as_version_0_4_0(): void
+    public function test_the_text_rules_find_each_secret_that_version_0_4_0_found(): void
     {
         mt_srand(20261223);
         $pieces = [
@@ -477,7 +688,7 @@ final class ScrubberTest extends TestCase
         ];
         $last = count($pieces) - 1;
         $scrubber = new Scrubber();
-        $changed = 0;
+        $changed = $same = 0;
         for ($sample = 0; $sample < 20_000; $sample++) {
             $text = '';
             for ($length = mt_rand(1, 14); $length > 0; $length--) {
@@ -489,11 +700,23 @@ final class ScrubberTest extends TestCase
             }
             $expected = ReferenceScrubber::scrubText($text, $scrubber);
             $changed += $expected === $text ? 0 : 1;
-            if ($scrubber->scrubText($text) !== $expected) {
-                self::assertSame($expected, $scrubber->scrubText($text), 'The text is ' . json_encode($text, JSON_INVALID_UTF8_SUBSTITUTE));
+            $clean = $scrubber->scrubText($text);
+            if ($clean === $expected) {
+                $same += $expected === $text ? 0 : 1;
+
+                continue;
             }
+            if (preg_match('/=[^\s=]+4242 |=\s*\\\\+["\']/', $text) === 1) {
+                // The value of the key ends in the middle of the card number, or
+                // version 0.4.0 had no rule for a quote with a backslash.
+                continue;
+            }
+            // The backslash before a quote now stays.
+            $kept = implode('.*', array_map(static fn(string $part): string => preg_quote($part, '~'), explode('[Filtered]', str_replace('\\', '', $clean))));
+            self::assertMatchesRegularExpression('~^' . $kept . '$~sD', str_replace('\\', '', $expected), 'The text is ' . json_encode($text, JSON_INVALID_UTF8_SUBSTITUTE));
         }
         self::assertGreaterThan(5_000, $changed);
+        self::assertGreaterThan(0.9 * $changed, $same);
     }
 
     public function test_a_text_that_pcre_cannot_read_becomes_a_marker(): void
@@ -588,6 +811,36 @@ final class ScrubberTest extends TestCase
         self::assertSame("'password' => 'required|min:8'", $scrubber->scrubText("'password' => 'required|min:8'"));
         self::assertSame('<password>[Filtered]</password>', $scrubber->scrubText('<password>required</password>'));
         self::assertSame("'password' => '[Filtered]'", $scrubber->scrubText("'password' => 'required|hunter2'"));
+    }
+
+    public function test_json_text_in_many_levels_does_not_become_much_longer(): void
+    {
+        $limit = (string) ini_get('memory_limit');
+        $scrubber = new Scrubber();
+        foreach (['password=PRIVATE1', '{"password":"PRIVATE1"}', '{"url":"https://a.example.com/?token=PRIVATE1","password":"PRIVATE1"}'] as $text) {
+            // With the usual \\, 24 levels are 33 MB.
+            for ($level = 0; $level < 24; $level++) {
+                $text = '["' . str_replace(['\\', '"'], ['\u005c', '\u0022'], $text) . '"]';
+            }
+            ini_set('memory_limit', (string) (memory_get_usage(true) + 16 * 1024 * 1024));
+            try {
+                $results = [$scrubber->scrubBody($text), $scrubber->scrubDeep(['a' => $text])['a'], $scrubber->scrubStart($text, 8_192), $scrubber->scrubText($text)];
+            } finally {
+                ini_set('memory_limit', $limit);
+            }
+            foreach ($results as $index => $clean) {
+                self::assertIsString($clean);
+                self::assertLessThan(4 * strlen($text), strlen($clean));
+                if ($index < 3) {
+                    self::assertStringNotContainsString('PRIVATE1', $clean);
+                    self::assertStringContainsString('[Filtered]', $clean);
+                }
+            }
+        }
+        // The usual form of JSON text in a few levels stays.
+        $text = (string) json_encode(['a' => json_encode(['b' => json_encode(['c' => json_encode(['pin' => 1, 'd' => 'x'])])])]);
+        self::assertStringContainsString('\"d\\', $scrubber->scrubBody($text));
+        self::assertStringNotContainsString(':1', $scrubber->scrubBody($text));
     }
 
     public function test_hostile_json_text_costs_little_time(): void

@@ -17,6 +17,21 @@ final class ReferenceScrubber
     private const KEY_VALUE_PATTERN = '~(?<![A-Za-z0-9_.\-\[\]])(["\']?)([A-Za-z_][A-Za-z0-9_.\-\[\]]*)\1'
         . '(?:(\s*[=:]\s*)("(?:[^"\\\\]|\\\\.)*"|\'(?:[^\'\\\\]|\\\\.)*\')|(=)([^\s&,;\'"()<>{}\[\]]+))~';
 
+    /**
+     * The rules of version 0.8.0 for a key with a value: the rules of version
+     * 0.4.0, and 'name' => 'value' for the strong words.
+     */
+    public static function scrubTextAs080(string $text, Scrubber $scrubber): string
+    {
+        return (string) preg_replace_callback(
+            '~(["\'])([A-Za-z_][A-Za-z0-9_.\-]*)\1\s*=>\s*(["\'])((?:(?!\3)[^\\\\]|\\\\.)+)\3~s',
+            static fn(array $match): string => preg_match('/password|token|api_key/', $match[2]) === 1
+                ? str_replace($match[4], Scrubber::FILTERED, $match[0])
+                : $match[0],
+            self::scrubText($text, $scrubber),
+        );
+    }
+
     public static function scrubText(string $text, Scrubber $scrubber): string
     {
         foreach (Scrubber::VALUE_PATTERNS as $pattern => $replacement) {

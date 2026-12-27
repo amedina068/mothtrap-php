@@ -176,7 +176,7 @@ final class ClientTest extends TestCase
         self::assertSame(['cart' => ['items' => 2]], $event['extra']);
         self::assertSame(['checkout', '{{ default }}'], $event['fingerprint']);
         self::assertSame('POST /checkout/{order}', $event['transaction']);
-        self::assertSame(['id' => 42], $event['user']);
+        self::assertSame(['id' => '42'], $event['user']);
         self::assertSame(['first step', 'second step'], array_column($event['breadcrumbs'], 'message'));
         self::assertSame('user', $event['breadcrumbs'][1]['type']);
         Schema::assertValidEvent($event);
@@ -227,24 +227,6 @@ final class ClientTest extends TestCase
         self::assertSame('stack', $message['logger']);
         self::assertSame(['a' => 1], $message['extra']);
         self::assertSame('stack', $exception['logger']);
-    }
-
-    public function test_the_user_has_only_the_id_by_default(): void
-    {
-        $client = $this->client();
-        $client->getScope()->setUser(['id' => 42, 'email' => 'ana@example.com', 'name' => 'Ana', 'ip_address' => '203.0.113.9']);
-        $client->captureMessage('x');
-
-        self::assertSame(['id' => 42], $this->onlyEvent($client)['user']);
-    }
-
-    public function test_the_options_allow_more_user_fields(): void
-    {
-        $client = $this->client(['send_user_email' => true, 'send_user_ip' => true, 'send_user_name' => true]);
-        $client->getScope()->setUser(['id' => 42, 'email' => 'ana@example.com', 'name' => 'Ana', 'ip_address' => '203.0.113.9']);
-        $client->captureMessage('x');
-
-        self::assertSame(['id' => 42, 'email' => 'ana@example.com', 'name' => 'Ana', 'ip_address' => '203.0.113.9'], $this->onlyEvent($client)['user']);
     }
 
     public function test_before_send_can_change_or_drop_an_event(): void
