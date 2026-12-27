@@ -2,7 +2,7 @@
 
 The PHP SDK of [Mothtrap](https://mothtrap.amedina.me), a self-hosted error tracker. It sends the errors and the log messages of a PHP app to your Mothtrap server.
 
-[Packagist](https://packagist.org/packages/mothtrap/mothtrap-php) · [Mothtrap server](https://github.com/amedina068/mothtrap) · [Website](https://mothtrap.amedina.me) · Other SDKs: [Laravel](https://github.com/amedina068/mothtrap-laravel), [JavaScript](https://github.com/amedina068/mothtrap-js), [Python](https://github.com/amedina068/mothtrap-python)
+[Packagist](https://packagist.org/packages/mothtrap/mothtrap-php) · [Mothtrap server](https://github.com/amedina068/mothtrap) · [Website](https://mothtrap.amedina.me) · [CLI](https://github.com/amedina068/mothtrap-cli) · [Protocol](https://github.com/amedina068/mothtrap-protocol) · Other SDKs: [Laravel](https://github.com/amedina068/mothtrap-laravel), [JavaScript](https://github.com/amedina068/mothtrap-js), [Python](https://github.com/amedina068/mothtrap-python)
 
 For a Laravel app, install [`mothtrap/mothtrap-laravel`](https://github.com/amedina068/mothtrap-laravel) instead.
 
