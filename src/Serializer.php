@@ -11,6 +11,7 @@ use DateTimeInterface;
 use Illuminate\Contracts\Support\Arrayable;
 use Illuminate\Contracts\Support\Jsonable;
 use JsonSerializable;
+use Mothtrap\Scrub\Keys;
 use PropertyHookType;
 use ReflectionClass;
 use ReflectionProperty;
@@ -402,8 +403,8 @@ final class Serializer
 
     private static function isHidden(string $name): bool
     {
-        return preg_match(self::HIDDEN_PROPERTIES, Scrubber::splitKey($name)) !== 0
-            || preg_match(self::HIDDEN_PROPERTIES, Scrubber::splitKey($name, false)) !== 0;
+        return preg_match(self::HIDDEN_PROPERTIES, Keys::split($name)) !== 0
+            || preg_match(self::HIDDEN_PROPERTIES, Keys::split($name, false)) !== 0;
     }
 
     /**

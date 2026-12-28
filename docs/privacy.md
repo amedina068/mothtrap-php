@@ -38,6 +38,8 @@ With `send_exception_properties`, it also has the text, the numbers and the bool
 
 ## Keys that the scrubber filters
 
+The SDK and the Mothtrap server have the same rules. The tests of the SDK run the cases of the server.
+
 The value of a sensitive key becomes `[Filtered]`. Upper case, `-`, `_` and camel case make no difference, for example `dbPass`.
 
 | Rule | Words |
@@ -46,36 +48,50 @@ The value of a sensitive key becomes `[Filtered]`. Upper case, `-`, `_` and came
 | The word is a whole part of the key, for example `otp_code` and `pin2` | `sig`, `otp`, `pin`, `sid`, `cvc`, `pass_code`, `pass_word`, `pass_phrase`, `cc_number` |
 | A part of the key starts with the word, or no vowel follows the word, for example `dsn_url` and `userssnlast4` | `ssn`, `dsn` |
 | The word is the last part of the key, for example `db_pass` | `pass`, `dbpass` |
-| The word is the whole key, or the part after `.` or `[`, for example `user[code]` | `code`, `key`, `clave` |
+| The word is the whole key, or the part after `.` or `[`, for example `user[code]` | `clave`. In the request, also `code` and `key` |
 
-These keys stay:
+These values stay:
 
-- `author` and its forms, for example `author_id`. A number of tokens or of sessions, for example `token_count`. `boarding_pass`, `status_code`, `cache_key` and `pass_rate`. `className`, `goodsName`, `assessId`, `authentic`, `possession`, `secretary` and `secretaria`.
-- `code` after `country`, `currency`, `postal`, `zip`, `error`, `status` or `exception`, for example `country[code]`. `key` after `sort` and `cache`.
-- `card` and `salt`. The rule for card numbers applies to their values.
+- `true`, `false`, `null` and an empty value.
+- The value of `author` and its forms, for example `author_id`. The values of `boarding_pass`, `status_code`, `cache_key`, `className`, `goodsName`, `possession`, `secretary` and `secretaria`.
+- The value of a key that tells about a secret, when the value looks like no secret. Examples are `token_type: "bearer"`, `max_tokens: 4096`, `session_driver: "redis"` and `password_updated_at: "2026-12-24"`. If the value looks like a token, it becomes `[Filtered]`.
+- In an object such as `session` or `auth`, the fields that are not sensitive.
+- `code` and `key` in the data that your app writes, for example in `extra`. In the query, the body and the headers of a request they become `[Filtered]`, but not after names such as `country`, `currency`, `error` or `sort`. In the data of an OAuth request, for example next to `grant_type`, `code` also becomes `[Filtered]`.
+- The value of `card` and `salt`. The rule for card numbers applies to these values.
 
-`scrub_fields` adds words. `scrub_allow` keeps the exact name of a key, and `scrub_fields` wins over it. The rules for the values still apply to an allowed key. The Mothtrap server has its own rules, and it can filter the value again.
+`scrub_fields` adds words. `scrub_allow` keeps the exact name of a key, and `scrub_fields` wins over it. The rules for the values still apply to an allowed key. The settings of the project on the server can filter more.
 
 ## Values that the scrubber filters
 
-These rules apply to each text of the event: messages, tags, the transaction, the request, `extra`, the contexts, the breadcrumbs, `user.data` and the source lines.
+These rules apply to each text of the event: messages, tags, the transaction, the request, `extra`, the contexts, the breadcrumbs and `user.data`.
 
-- Email addresses and card numbers. In the user, a bare email address stays. The login in `https://login@host` or in `name:password@host` becomes `[Filtered]`.
+- Card numbers with the first digits and the length of a card brand.
 - `Bearer` tokens, `Basic` credentials, JSON Web Tokens, Mothtrap keys, and bcrypt and Argon2 hashes.
-- The password in `scheme://user:password@host`.
-- AWS access key ids, Stripe keys and webhook secrets, GitHub tokens and Slack tokens.
-- The secret in the webhook URL of a Microsoft Teams workflow (`sig`) or of Google Chat (`key` and `token`). This also applies in JSON text with `\u0026` in place of `&`, and when the URL is percent-encoded.
+- The login in a URL. In `scheme://user:password@host` the user stays. In `https://login@host` the full login becomes `[Filtered]`. The password in `user:password@db.example.com` becomes `[Filtered]` too.
+- AWS access key ids, Stripe keys and webhook secrets, GitHub and GitLab tokens, and Slack tokens.
+- The secret in a webhook URL of Slack, Discord, Telegram, Zapier, Make, Microsoft Teams or Google Chat. This also applies in JSON text and when the URL is percent-encoded.
 - OpenAI, Anthropic and Google keys, the `base64:` key of Laravel, and private keys in PEM form.
-- The value after a sensitive key: `key=value`, `"key": "value"`, `'password' => 'x'`, `<password>x</password>` and `--password=x`.
-- The value in `password: x`, when it has 6 or more characters with a letter and a digit. A token must have 16 or more characters. So `Invalid password: too short` stays.
+- The value after a sensitive key: `key=value`, `"key": "value"`, `'password' => 'x'`, `<password>x</password>`, `--password=x` and `--password x`.
+- The value in `password: x`, when it looks like a secret. So `Invalid password: too short` stays.
 - The value of a placeholder with a sensitive name, for example `{password}`.
 - The sensitive keys of a text that is JSON, also when the JSON is cut or is in a JSON string.
 
+A source line keeps its code. The SDK filters the known tokens, the login in a URL and a text after a name such as `password`, for example `$password = 'x'` and `connect('password=x')`.
+
 If PCRE stops at one of its limits, the whole text becomes `[Filtered: the SDK could not scrub this text]`.
+
+## Email addresses
+
+An email address stays in each part of the event. To hide the email addresses, do one of these steps:
+
+- Turn on **Hide email addresses** on the settings page of the project. The SDK still sends the addresses, and the server does not store them.
+- Remove the addresses in `before_send`. Then they do not leave your app.
 
 ## What the scrubber does not find
 
 - A secret with no known form, for example `the password is x`.
+- A login with no scheme before a host with no dot, for example `admin:x@proxy`. A token before `@` with no scheme, for example `x@github.com/acme`, because it has the form of an email address.
+- A token in the place of the user, for example `https://x:x-oauth-basic@github.com`.
 - An argument with no name in a command line, or a short option such as `-px`.
 - A token of less than 32 characters in a URL path.
 

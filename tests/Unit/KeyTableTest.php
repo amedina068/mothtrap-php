@@ -29,7 +29,7 @@ final class KeyTableTest extends TestCase
     public function test_the_scrubber_filters_the_keys_with_a_secret(): void
     {
         $scrubber = new Scrubber();
-        $sent = array_filter(self::keys('filtered'), static fn(string $key): bool => ! $scrubber->isSensitive($key));
+        $sent = array_filter(self::keys('filtered'), static fn(string $key): bool => ! $scrubber->isSecret($key, 'x'));
 
         self::assertSame([], array_values($sent));
     }
@@ -46,10 +46,10 @@ final class KeyTableTest extends TestCase
         $scrubber = new Scrubber();
         $sent = [];
         foreach (['author', 'authors', 'authored', 'authoring', 'authority', 'authorship'] as $usual) {
-            foreach ([...Scrubber::DEFAULT_WORDS, ...Scrubber::SDK_WORDS, ...Scrubber::PART_WORDS, ...Scrubber::EDGE_WORDS, ...Scrubber::LAST_PART_WORDS] as $secret) {
+            foreach (['password', 'secret', 'token', 'api_key', 'cookie', 'session', 'credential', 'signature', 'pin', 'cvv', 'otp', 'ssn', 'pass'] as $secret) {
                 foreach (['', '_', '-', '.'] as $separator) {
                     $keys = [$usual . $separator . $secret, $usual . $separator . $secret . '2', strtoupper($usual) . $separator . $secret, $usual . $separator . ucfirst($secret), $secret . $separator . $usual];
-                    array_push($sent, ...array_filter($keys, static fn(string $key): bool => ! $scrubber->isSensitive($key)));
+                    array_push($sent, ...array_filter($keys, static fn(string $key): bool => ! $scrubber->isSecret($key, 'x')));
                 }
             }
         }

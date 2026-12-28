@@ -8,6 +8,7 @@ use Closure;
 use Composer\Autoload\ClassLoader;
 use InvalidArgumentException;
 use Mothtrap\Http\HttpClientInterface;
+use Mothtrap\Scrub\Keys;
 use Mothtrap\Transport\SendState;
 use Mothtrap\Transport\StateStoreInterface;
 use Mothtrap\Transport\TransportInterface;
@@ -489,7 +490,7 @@ final class Options implements \JsonSerializable
     public function hidesIpAddress(): bool
     {
         foreach ($this->scrubFields as $word) {
-            $name = Scrubber::splitKey($word);
+            $name = Keys::split($word);
             // The first two are the rule of scrub_fields for each other key.
             if ($name !== '' && (str_contains('ip_address', $name) || str_contains('ipaddress', $name)
                 || preg_match('~(?<![a-z])(?:ip(?![a-z])|ip_?addr|remote_?addr)~', $name) === 1)) {

@@ -1254,9 +1254,7 @@ final class Client
     private function scrubBreadcrumb(array $crumb): array
     {
         if (isset($crumb['data'])) {
-            $crumb['data'] = is_array($crumb['data'])
-                ? $this->scrubber->scrubWithUrls($crumb['data'], ['url'])
-                : $this->scrubber->scrubDeep($crumb['data']);
+            $crumb['data'] = $this->scrubber->scrubCrumb($crumb['data']);
         }
         if (is_string($crumb['message'] ?? null)) {
             $crumb['message'] = $this->scrubber->scrubText($crumb['message']);
@@ -1274,43 +1272,40 @@ final class Client
     private function scrub(array $event, array $scrubbed): array
     {
         $scrubber = $this->scrubber;
-        $event = EventArray::mapKey($event, 'request', static function (array $request) use ($scrubber): array {
+        // It can be the template of the route.
+        $transaction = is_string($event['transaction'] ?? null) ? $event['transaction'] : '';
+        $event = EventArray::mapKey($event, 'request', static function (array $request) use ($scrubber, $transaction): array {
             $form = false;
-            foreach (is_array($request['headers'] ?? null) ? $request['headers'] : [] as $name => $value) {
-                $lower = strtolower((string) $name);
-                if ($lower === 'content-type' && is_string($value)) {
+            $headers = is_array($request['headers'] ?? null) ? $request['headers'] : [];
+            foreach ($headers as $name => $value) {
+                if (strtolower((string) $name) === 'content-type' && is_string($value)) {
                     $form = str_starts_with(strtolower(trim($value)), 'application/x-www-form-urlencoded');
                 }
             }
             foreach (['query', 'body', 'headers', 'env', 'cookies'] as $field) {
-                if (! isset($request[$field])) {
+                $value = $request[$field] ?? null;
+                if ($value === null) {
                     continue;
                 }
                 $request[$field] = match (true) {
-                    $field === 'query' && is_string($request[$field]) => $scrubber->scrubQueryString($request[$field]),
-                    $field === 'body' && is_string($request[$field]) => $scrubber->scrubBody($request[$field], $form),
-                    $field === 'headers' && is_array($request[$field]) => $scrubber->scrubWithUrls($request[$field], ['referer', 'origin']),
-                    default => $scrubber->scrubDeep($request[$field]),
+                    $field === 'query' && is_string($value) => $scrubber->scrubQueryString($value),
+                    $field === 'body' && is_string($value) => $scrubber->scrubBody($value, $form),
+                    $field === 'headers' && is_array($value) => $scrubber->scrubHeaders($value),
+                    $field === 'cookies' && is_array($value) => array_map(static fn(mixed $cookie): mixed => $cookie === '' ? $cookie : Scrubber::FILTERED, $value),
+                    default => $scrubber->scrubInput($value),
                 };
             }
             if (is_string($request['url'] ?? null)) {
-                $request['url'] = $scrubber->scrubUrl($request['url']);
+                $request['url'] = $scrubber->scrubUrl($request['url'], $transaction);
             }
 
             return $request;
         });
-        foreach (['extra', 'contexts'] as $field) {
-            if (isset($event[$field])) {
-                $event[$field] = $scrubber->scrubDeep($event[$field]);
-            }
+        if (isset($event['extra'])) {
+            $event['extra'] = $scrubber->scrubDeep($event['extra']);
         }
-        if (is_array($event['tags'] ?? null)) {
-            foreach ($event['tags'] as $key => $value) {
-                $event['tags'][$key] = $scrubber->isSensitive((string) $key)
-                    ? Scrubber::FILTERED
-                    : (is_string($value) ? $scrubber->scrubText($value) : $value);
-            }
-        }
+        $event = EventArray::mapKey($event, 'contexts', $scrubber->scrubContexts(...));
+        $event = EventArray::mapKey($event, 'tags', $scrubber->scrubTags(...));
         $event = EventArray::mapKey($event, 'fingerprint', static fn(array $parts): array => array_map(static fn(mixed $part): mixed => is_string($part) ? $scrubber->scrubText($part) : $part, $parts));
         if (is_string($event['transaction'] ?? null)) {
             $event['transaction'] = $scrubber->scrubPath($scrubber->scrubText($event['transaction']));
@@ -1353,7 +1348,7 @@ final class Client
         }
         $lines = &$this->scrubbedLines;
         $scrubLine = static function (mixed $line) use ($scrubber, &$lines): mixed {
-            return is_string($line) ? $lines[$line] ??= $scrubber->scrubText($line) : $line;
+            return is_string($line) ? $lines[$line] ??= $scrubber->scrubLine($line) : $line;
         };
 
         return EventArray::mapFrames($event, static function (array $frame) use ($scrubber, $scrubLine): array {

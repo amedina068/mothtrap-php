@@ -4,9 +4,23 @@ All notable changes to `mothtrap/mothtrap-php` (formerly `rustybar/rustybar-php`
 
 ## [Unreleased]
 
-### Fixed
+### Security
 
-- The secret in the webhook URL of a Microsoft Teams workflow or of Google Chat could go out, for example when JSON text had `\u0026` in place of `&`. The values of `sig`, `key` and `token` of these URLs are now `[Filtered]` in these forms too. The Mothtrap server has the same rule.
+- The secret in the webhook URL of Slack, Discord, Telegram, Zapier, Make or Microsoft Teams could go out in a message or in a URL. It is now `[Filtered]`. This also applies to `sig`, `key` and `token` in the URL of a Microsoft Teams workflow or of Google Chat, when JSON text has `\u0026` in place of `&`.
+- The scrubber finds more secrets in a text: GitLab tokens, the token of a Telegram bot, `Key (token)=(x)` in the message of a database, a short value in a header such as `X-Api-Key: x`, and all the cookies of a `Cookie` header.
+
+### Changed
+
+- **Look at this change before you update: an email address now stays in each part of the event.** Before, the SDK replaced it with `[Filtered]` everywhere but in the user. To hide the email addresses, turn on **Hide email addresses** on the settings page of the project, or remove them in `before_send`.
+- The scrubber now has the same rules as the Mothtrap server. The tests run the cases of the server.
+- More data that is no secret stays: `true`, `null` and empty values, `token_type: "bearer"`, `max_tokens: 4096`, `session_driver: "redis"`, `code` and `key` in the data that your app writes, the other fields of an object such as `session`, and phone numbers.
+- A value in quotes keeps its quotes, for example `--token='[Filtered]'`.
+- The login in the user has the rules of the other data. `admin:x@proxy` and `x@github.com/acme` stay, because a host with no dot and an email address are not a login.
+- A source line keeps its code, for example `$token = $this->token();`. The scrubber filters a text after a name such as `password`, the known tokens and the login in a URL.
+
+### Removed
+
+- `Scrubber::normalizeKey()`, `Scrubber::splitKey()`, `Scrubber::scrubWithUrls()` and the constants of `Scrubber` with words and patterns. `Scrubber::FILTERED` and `Scrubber::NOT_SCRUBBED` stay.
 
 ## [0.9.0] - 2026-12-24
 
