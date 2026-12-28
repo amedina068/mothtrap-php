@@ -428,6 +428,72 @@ final class ScrubberTest extends TestCase
         }
     }
 
+    /**
+     * The first four are cases of tests/fixtures/scrub/filter-cases.json of the
+     * server, and the others are cases of its unit tests.
+     *
+     * @return iterable<string, array{string, string}>
+     */
+    public static function webhooks(): iterable
+    {
+        $workflow = 'https://a.b.environment.api.powerplatform.com:443/workflows/1/triggers/manual/paths/invoke?sv=1.0';
+        yield 'a Teams workflow' => ["POST {$workflow}&sig=aB-c_1 (404), stop", "POST {$workflow}&sig=[Filtered] (404), stop"];
+        yield 'Google Chat' => ['POST https://chat.googleapis.com/v1/spaces/AAAA/messages?key=K1&token=T-1%3D (404), stop', 'POST https://chat.googleapis.com/v1/spaces/AAAA/messages?key=[Filtered]&token=[Filtered] (404), stop'];
+        yield 'JSON text with \u0026' => ['{"url":"' . $workflow . '\u0026sig=aB-c_1","n":1}', '{"url":"' . $workflow . '\u0026sig=[Filtered]","n":1}'];
+        yield 'the query of another URL' => ['u=https%3A%2F%2Fchat.googleapis.com%2Fv1%3Fkey%3DK1%26token%3DT-1%253D&b=1', 'u=https%3A%2F%2Fchat.googleapis.com%2Fv1%3Fkey%3D[Filtered]%26token%3D[Filtered]&b=1'];
+        yield 'an old workflow' => ['https://prod-1.westus.logic.azure.com/x?sv=1.0\u0026sig=aB-c_1', 'https://prod-1.westus.logic.azure.com/x?sv=1.0\u0026sig=[Filtered]'];
+        yield 'JSON text with \u003d' => ['{"u":"https:\/\/chat.googleapis.com\/v1\/spaces\/A\/messages?key\u003dK1\u0026token\u003dT1\u003d","b":1}', '{"u":"https:\/\/chat.googleapis.com\/v1\/spaces\/A\/messages?key\u003d[Filtered]\u0026token\u003d[Filtered]","b":1}'];
+        yield 'encoded two times' => ['u=x.logic.azure.us%252Fw%253Fsv%253D1%2526sig%253DaB%25252Bc%2526b%253D1', 'u=x.logic.azure.us%252Fw%253Fsv%253D1%2526sig%253D[Filtered]%2526b%253D1'];
+        yield 'no secret' => ['https://chat.googleapis.com/v1/spaces/A/messages is down. See https://a.test/?sort=key', 'https://chat.googleapis.com/v1/spaces/A/messages is down. See https://a.test/?sort=key'];
+        yield 'another host' => ['https://a.test/%3Fkey%3DK1 and logic.azure.com.a.test', 'https://a.test/%3Fkey%3DK1 and logic.azure.com.a.test'];
+    }
+
+    #[DataProvider('webhooks')]
+    public function test_the_secret_parameter_of_a_webhook_is_removed(string $text, string $expected): void
+    {
+        $scrubber = new Scrubber();
+
+        self::assertSame($expected, $scrubber->scrubText($text));
+        self::assertSame($expected, $scrubber->scrubText($expected));
+        self::assertSame($expected, $scrubber->forUser()->scrubText($text));
+    }
+
+    public function test_the_secret_of_a_webhook_never_stays_in_any_form(): void
+    {
+        // The parts keep a check for secrets in the source from a false alarm.
+        $sig = 'AbC-dEf' . '_123ghiJKL456mnoPQR789stuVWX0yzABC';
+        $token = 'tOkEnAbC' . 'dEf_123-ghiJKL456mnoPQR789stu';
+        $workflow = 'triggers/manual/paths/invoke?api-version=1&sp=%2Ftriggers%2Fmanual%2Frun&sv=1.0';
+        $scrubber = new Scrubber();
+        foreach ([
+            "https://default0a1b.c2.environment.api.powerplatform.com:443/workflows/0a1b/{$workflow}&sig={$sig}",
+            "https://prod-12.westus.logic.azure.com:443/workflows/0a1b/{$workflow}&sig={$sig}",
+            "https://chat.googleapis.com/v1/spaces/AAAAbCdEfGh/messages?key={$sig}&token={$token}%3D",
+        ] as $url) {
+            foreach ([$url, str_replace('&', '\u0026', $url), str_replace('&', '&amp;', $url), str_replace('/', '\/', $url), rawurlencode($url), rawurlencode(rawurlencode($url))] as $form) {
+                $results = [$scrubber->scrubUrl($form), $scrubber->scrubBody("text={$form}"), $scrubber->scrubDeep(['hook' => $form])];
+                foreach (["POST {$form} failed (400), stop", '{"url":"' . $form . '"}', "Get \"{$form}\": dial tcp", "https://proxy.test/?u={$form}"] as $text) {
+                    array_push($results, $scrubber->scrubText($text), $scrubber->scrubUrl($text), $scrubber->scrubDeep($text), $scrubber->scrubStart($text . str_repeat(' more', 1000), 300));
+                }
+                $all = (string) json_encode($results);
+                self::assertStringNotContainsString($sig, $all, $form);
+                self::assertStringNotContainsString($token, $all, $form);
+            }
+        }
+    }
+
+    public function test_the_rule_for_webhooks_is_linear(): void
+    {
+        $scrubber = new Scrubber();
+        foreach (['chat.googleapis.com', '.logic.azure.com?sig=', 'chat.googleapis.com ', '&key=', '&key=%25', '%25', '%2525', '&key=a', 'a', '\\u003d', '\\/', '.api.', '.api.gov.powerplatform.'] as $part) {
+            foreach (['', 'chat.googleapis.com?key='] as $start) {
+                self::assertLinear($scrubber->scrubText(...), $start, $part, 25_000);
+            }
+        }
+        // PCRE does not stop at one of its limits.
+        self::assertSame('chat.googleapis.com?key=[Filtered]', $scrubber->scrubText('chat.googleapis.com?key=' . str_repeat('a%2B', 50_000)));
+    }
+
     public function test_the_rule_for_escaped_urls_is_linear(): void
     {
         $scrubber = new Scrubber();

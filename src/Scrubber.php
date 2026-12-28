@@ -467,7 +467,7 @@ final class Scrubber
      */
     public function scrubUrl(string $url): string
     {
-        $url = $this->scrubCardNumbers($url);
+        $url = $this->scrubCardNumbers(WebhookUrls::filter($url) ?? self::NOT_SCRUBBED);
         $fragment = '';
         $hash = strpos($url, '#');
         if ($hash !== false) {
@@ -491,6 +491,7 @@ final class Scrubber
      */
     public function scrubQueryString(string $query): string
     {
+        $query = WebhookUrls::filter($query) ?? self::NOT_SCRUBBED;
         $pairs = $query === '' ? [] : explode('&', $query);
         foreach ($pairs as $index => $pair) {
             $parts = explode('=', $pair, 2);
@@ -823,6 +824,8 @@ final class Scrubber
 
     private function scrubValues(string $text): string
     {
+        // This rule needs the full URL, so it is the first one.
+        $text = WebhookUrls::filter($text) ?? self::NOT_SCRUBBED;
         foreach (array_keys(self::VALUE_PATTERNS) as $index => $pattern) {
             if (stripos($text, self::VALUE_NEEDLES[$index]) === false) {
                 continue;

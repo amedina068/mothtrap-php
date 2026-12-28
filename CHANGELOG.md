@@ -4,6 +4,10 @@ All notable changes to `mothtrap/mothtrap-php` (formerly `rustybar/rustybar-php`
 
 ## [Unreleased]
 
+### Fixed
+
+- The secret in the webhook URL of a Microsoft Teams workflow or of Google Chat could go out, for example when JSON text had `\u0026` in place of `&`. The values of `sig`, `key` and `token` of these URLs are now `[Filtered]` in these forms too. The Mothtrap server has the same rule.
+
 ## [0.9.0] - 2026-12-24
 
 ### Changed

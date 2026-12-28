@@ -64,6 +64,7 @@ These rules apply to each text of the event: messages, tags, the transaction, th
 - `Bearer` tokens, `Basic` credentials, JSON Web Tokens, Mothtrap keys, and bcrypt and Argon2 hashes.
 - The password in `scheme://user:password@host`.
 - AWS access key ids, Stripe keys and webhook secrets, GitHub tokens and Slack tokens.
+- The secret in the webhook URL of a Microsoft Teams workflow (`sig`) or of Google Chat (`key` and `token`). This also applies in JSON text with `\u0026` in place of `&`, and when the URL is percent-encoded.
 - OpenAI, Anthropic and Google keys, the `base64:` key of Laravel, and private keys in PEM form.
 - The value after a sensitive key: `key=value`, `"key": "value"`, `'password' => 'x'`, `<password>x</password>` and `--password=x`.
 - The value in `password: x`, when it has 6 or more characters with a letter and a digit. A token must have 16 or more characters. So `Invalid password: too short` stays.
