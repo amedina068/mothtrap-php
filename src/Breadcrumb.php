@@ -11,6 +11,8 @@ namespace Mothtrap;
  */
 final class Breadcrumb
 {
+    public const MAX_MESSAGE = 8192;
+
     public const TYPES = ['default', 'http', 'navigation', 'query', 'error', 'user', 'debug'];
 
     /**
@@ -33,7 +35,7 @@ final class Breadcrumb
             'level' => $level->value,
         ];
         if ($message !== '') {
-            $crumb['message'] = Serializer::cut($message, 8192, $scrubber);
+            $crumb['message'] = Serializer::cut($message, self::MAX_MESSAGE, $scrubber);
         }
         if ($data !== []) {
             $crumb['data'] = $data;

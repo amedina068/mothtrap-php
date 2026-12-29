@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Mothtrap;
 
+use Mothtrap\Scrub\Text;
+
 /**
  * Filters the login in a text of the user, for example in the URL
  * https://admin:secret@example.com. A bare email address stays, because the
@@ -49,6 +51,10 @@ final class UserEmails
     private static function part(string $text, string $part, int $offset): string
     {
         $last = (int) strrpos($part, '@');
+        if (str_ends_with(substr($part, 0, $last), Scrubber::FILTERED)) {
+            // The rules for a login already filtered the password, and they keep the name.
+            return $part;
+        }
         // After "//", also in JSON with "\/\/", the login ends at the last "@".
         if (preg_match('~/\\\\*+/$~D', substr($text, max(0, $offset - 16), min(16, $offset))) === 1) {
             return Scrubber::FILTERED . substr($part, $last);
@@ -57,7 +63,7 @@ final class UserEmails
         $end = $login === null ? '' : Scrubber::FILTERED . substr($part, $last);
         $part = $login === null ? $part : substr($part, 0, $login);
         $isMailto = strncasecmp($part, 'mailto:', 7) === 0;
-        $part = preg_replace_callback(Scrubber::EMAIL_PATTERN, static function (array $match) use ($text, $offset, $isMailto): string {
+        $part = preg_replace_callback(Text::EMAIL, static function (array $match) use ($text, $offset, $isMailto): string {
             [$email, $start] = $match[0];
             $isBare = self::isBare($text, $offset + $start, $offset + $start + strlen($email), $isMailto && $start === 7);
 
@@ -112,7 +118,7 @@ final class UserEmails
 
         return match ($after) {
             // The end of a sentence, and not a port or a query.
-            ':', '?' => ctype_space($next),
+            ':', '?' => str_contains(" \t\n\r\v\f", $next),
             '\\' => $next !== '/',
             '.' => ! str_contains('/:@%=&?#', $next),
             default => str_contains(self::AFTER, $after) || ord($after) >= 0x80,

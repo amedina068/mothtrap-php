@@ -312,7 +312,7 @@ final class ClientTest extends TestCase
             $wide['k' . $i] = str_repeat('v', 5000);
         }
         $client = $this->client();
-        $client->getScope()->setExtra('deep', $deep)->setExtra('wide', $wide)->setExtra('long', str_repeat('x', 100_000));
+        $client->getScope()->setExtra('deep', $deep)->setExtra('long', str_repeat('x', 100_000))->setExtra('wide', $wide);
         $client->captureMessage('x');
         $event = $this->onlyEvent($client);
 
@@ -320,6 +320,9 @@ final class ClientTest extends TestCase
         self::assertSame(1024, strlen($event['extra']['long']));
         self::assertCount(101, $event['extra']['wide']);
         self::assertSame('[Truncated]', $event['extra']['deep']['a']['b']['c']['d']);
+        // The rules read a limited number of characters for one event.
+        self::assertSame(1024, strlen($event['extra']['wide']['k0']));
+        self::assertSame('[Truncated]', $event['extra']['wide']['k99']);
         Schema::assertValidEvent($event);
     }
 

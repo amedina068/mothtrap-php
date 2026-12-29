@@ -167,7 +167,7 @@ final class EventFactory
             return $params;
         }
         foreach ($params as $name => $value) {
-            if (is_string($name) && $this->scrubber->isSensitive($name)) {
+            if (is_string($name) && $this->scrubber->isSecret($name, $value)) {
                 $params[$name] = Scrubber::FILTERED;
             }
         }

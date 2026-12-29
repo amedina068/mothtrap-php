@@ -11,6 +11,7 @@ use DateTimeInterface;
 use Illuminate\Contracts\Support\Arrayable;
 use Illuminate\Contracts\Support\Jsonable;
 use JsonSerializable;
+use Mothtrap\Scrub\Keys;
 use PropertyHookType;
 use ReflectionClass;
 use ReflectionProperty;
@@ -39,6 +40,9 @@ final class Serializer
     public const MAX_STRING = 1024;
 
     public const MAX_KEYS = 100;
+
+    /** The characters of a key. */
+    private const MAX_KEY = 200;
 
     public const MAX_NODES = 2500;
 
@@ -123,7 +127,9 @@ final class Serializer
             return $text;
         }
 
-        return self::start($scrubber === null ? $text : $scrubber->scrubStart($text, $max), $max - 3) . '...';
+        $text = $scrubber === null ? $text : $scrubber->scrubStart($text, $max);
+
+        return $text === self::TRUNCATED ? $text : self::start($text, $max - 3) . '...';
     }
 
     /**
@@ -212,11 +218,21 @@ final class Serializer
                 }
                 break;
             }
-            $out[$isList ? $count : self::cut((string) $key, 200, $this->scrubber)] = $this->serialize($item, $depth + 1);
+            if ($isList) {
+                $out[] = $this->serialize($item, $depth + 1);
+            } else {
+                $out[self::cut((string) $key, self::MAX_KEY, $this->scrubber)] = self::ofKey((string) $key, $this->serialize($item, $depth + 1), $this->scrubber);
+            }
             $count++;
         }
 
         return $out;
+    }
+
+    /** The value of a key. The key rules read a long key before its cut. */
+    private static function ofKey(string $key, mixed $value, ?Scrubber $scrubber): mixed
+    {
+        return $scrubber === null || strlen($key) <= self::MAX_KEY ? $value : $scrubber->scrubCutKey($key, $value);
     }
 
     private function serializeObject(object $value, int $depth): mixed
@@ -365,7 +381,7 @@ final class Serializer
             }
             $count++;
             if ($count <= $this->maxKeys) {
-                $out[self::cut((string) $name, 200, $this->scrubber)] = $this->serialize($item, $depth + 1);
+                $out[self::cut((string) $name, self::MAX_KEY, $this->scrubber)] = self::ofKey((string) $name, $this->serialize($item, $depth + 1), $this->scrubber);
             }
         }
         if ($count > $this->maxKeys) {
@@ -390,7 +406,8 @@ final class Serializer
         foreach ($facts['private'] ? [] : get_mangled_object_vars($value) as $name => $item) {
             if (is_scalar($item) && ! str_starts_with((string) $name, "\0") && ! isset($facts['hooked'][$name])
                 && ! self::isHidden((string) $name)) {
-                $out[self::cut((string) $name, 200, $scrubber)] = is_string($item) ? self::cut($item, self::MAX_STRING, $scrubber) : $item;
+                $value = self::ofKey((string) $name, is_string($item) ? self::cut($item, self::MAX_STRING, $scrubber) : $item, $scrubber);
+                $out[self::cut((string) $name, self::MAX_KEY, $scrubber)] = is_scalar($value) ? $value : Scrubber::FILTERED;
             }
             if (count($out) >= self::MAX_KEYS) {
                 break;
@@ -402,8 +419,8 @@ final class Serializer
 
     private static function isHidden(string $name): bool
     {
-        return preg_match(self::HIDDEN_PROPERTIES, Scrubber::splitKey($name)) !== 0
-            || preg_match(self::HIDDEN_PROPERTIES, Scrubber::splitKey($name, false)) !== 0;
+        return preg_match(self::HIDDEN_PROPERTIES, Keys::split($name)) !== 0
+            || preg_match(self::HIDDEN_PROPERTIES, Keys::split($name, false)) !== 0;
     }
 
     /**

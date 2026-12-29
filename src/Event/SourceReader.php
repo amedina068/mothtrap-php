@@ -18,6 +18,9 @@ final class SourceReader
 
     private const MAX_CACHED_FILES = 50;
 
+    /** The cache keeps this much of a long line. The rules read more than the cut keeps. */
+    private const MAX_KEPT = 4096;
+
     /** @var array<string, list<string>|null> */
     private array $cache = [];
 
@@ -38,9 +41,9 @@ final class SourceReader
         $index = $line - 1;
         $start = max(0, $index - $lines);
         $context = [
-            'pre' => array_slice($source, $start, $index - $start),
-            'line' => $source[$index],
-            'post' => array_slice($source, $index + 1, $lines),
+            'pre' => array_map($this->cut(...), array_slice($source, $start, $index - $start)),
+            'line' => $this->cut($source[$index]),
+            'post' => array_map($this->cut(...), array_slice($source, $index + 1, $lines)),
         ];
         if ($context['pre'] === []) {
             unset($context['pre']);
@@ -73,8 +76,14 @@ final class SourceReader
         }), false);
 
         return $this->cache[$path] = $content === false ? null : array_map(
-            fn(string $text): string => Serializer::cut(rtrim($text, "\r"), 1024, $this->scrubber),
+            static fn(string $text): string => Serializer::start(rtrim($text, "\r"), self::MAX_KEPT),
             explode("\n", $content),
         );
+    }
+
+    /** Only the lines of a frame go through the rules, not each line of the file. */
+    private function cut(string $line): string
+    {
+        return Serializer::cut($line, 1024, $this->scrubber);
     }
 }

@@ -2,6 +2,13 @@
 
 The [changelog](../CHANGELOG.md) has all the changes of each version.
 
+## From 0.9 to 0.10
+
+1. If your code calls `Scrubber`, look for `normalizeKey()`, `splitKey()`, `scrubWithUrls()` and the constants with words and patterns. This version does not have them.
+2. If a test of your app compares a filtered text, run it. A value in quotes now keeps its quotes, for example `--token='[Filtered]'`.
+3. `code` and `key` with a usual value now go out. If one of these values must not leave your app, add its name to `scrub_fields`.
+4. If you use `mothtrap/mothtrap-laravel`, install its version 0.9.0. Version 0.8 requires version 0.9 of this package.
+
 ## From 0.8 to 0.9
 
 CAUTION: Look at each call of `setUser()` before you update. The SDK now sends each field that you give, also the email, the names, the phone number and the IP address. Version 0.8 removed these fields or replaced them with `[Filtered]`, unless an option was on.

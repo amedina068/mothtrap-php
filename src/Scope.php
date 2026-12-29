@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Mothtrap;
 
+use Mothtrap\Scrub\Budget;
+
 /**
  * The data that the app attaches to the next events: user, tags, contexts,
  * extra, fingerprint, level, transaction and breadcrumbs.
@@ -193,18 +195,32 @@ final class Scope
      * before it applies the scope to an event. An app that has no error does
      * not pay for the scrub of its breadcrumbs.
      *
+     * The newest breadcrumbs come first. They use a part of the budget of the event.
+     * The client scrubs the others in the event, after the more important parts.
+     *
      * @internal
      *
      * @param  callable(array<string, mixed>): array<string, mixed>  $scrub
+     * @return array<int, array<string, mixed>>  The breadcrumbs that are scrubbed, with their index.
      */
-    public function scrubBreadcrumbs(callable $scrub): void
+    public function scrubBreadcrumbs(callable $scrub): array
     {
-        foreach ($this->breadcrumbs as $breadcrumb) {
-            if (! $breadcrumb->scrubbed) {
-                $breadcrumb->data = $scrub($breadcrumb->data);
-                $breadcrumb->scrubbed = true;
+        $scrubbed = [];
+        foreach (array_reverse($this->breadcrumbs, true) as $index => $breadcrumb) {
+            if (! $breadcrumb->scrubbed && ! Budget::isLow()) {
+                $refused = Budget::refused();
+                $data = $scrub($breadcrumb->data);
+                if (Budget::refused() === $refused && ! Budget::isOver()) {
+                    $breadcrumb->data = $data;
+                    $breadcrumb->scrubbed = true;
+                }
+            }
+            if ($breadcrumb->scrubbed) {
+                $scrubbed[$index] = $breadcrumb->data;
             }
         }
+
+        return $scrubbed;
     }
 
     /**
