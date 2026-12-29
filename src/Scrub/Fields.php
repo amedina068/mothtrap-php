@@ -284,6 +284,10 @@ final class Fields
         $rest = substr($bytes->text, $start + strlen((string) $quote), self::MAX_SHORT);
         $value = substr($rest, 0, strcspn($rest, $quote === null ? Source::SPACE . self::QUOTES : $quote[-1]));
         $value = $quote === null ? self::firstValue($value) : $value;
+        if ($key->secret === Secret::Random && $quote !== null && $quote[0] === '\\') {
+            // In JSON text that is a JSON string, a backslash is before the last quote and before "/".
+            $value = rtrim((string) preg_replace('~(?<!\\\\)\\\\++/~', '/', $value), '\\');
+        }
 
         return $key->secret === Secret::Random ? Facts::isRandomField($key->name, $value) : (new Facts($key->name, ''))->isSecretText($value);
     }

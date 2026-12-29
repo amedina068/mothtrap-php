@@ -290,7 +290,7 @@ final class ScrubberUnionTest extends TestCase
             $object = new \stdClass();
             $object->{$key} = self::SECRET;
             $data = [$key => self::SECRET, 'row' => [$key => [self::SECRET]], 'object' => $object, 'plan' => 'pro'];
-            $event = self::send(['extra' => $data, 'contexts' => ['app' => $data], 'request' => ['url' => 'https://a.test/', 'body' => $data]]);
+            $event = self::send(['extra' => $data, 'contexts' => ['app' => $data, $key => ['a' => self::SECRET]], 'request' => ['url' => 'https://a.test/', 'body' => $data, 'headers' => [$key => self::SECRET]]]);
 
             self::assertStringNotContainsString(self::SECRET, self::json($event));
             foreach ([$event['extra'], $event['contexts']['app'], $event['request']['body']] as $value) {
@@ -355,6 +355,28 @@ final class ScrubberUnionTest extends TestCase
         foreach (['', 'sent '] as $start) {
             self::assertStringNotContainsString('hunter2', $scrubber->scrubText($start . '{\\"password\\":\\"{\\"user\\":\\"x\\",\\"token\\": \\"hunter2'));
             self::assertSame($start . '{\\"password\\":\\"[Filtered]\\"password\\":\\"[Filtered]', $scrubber->scrubText($start . '{\\"password\\":\\"{\\"password\\":\\"hunter2'));
+        }
+    }
+
+    #[DataProvider('values')]
+    public function test_escaped_json_has_the_same_rule_for_a_random_value(string $value, bool $isSecret): void
+    {
+        $scrubber = new Scrubber();
+        foreach ([0, JSON_UNESCAPED_SLASHES] as $flags) {
+            foreach (['key', 'code'] as $key) {
+                $text = $clean = (string) json_encode(['id' => 7, $key => $value], $flags);
+                if ($isSecret) {
+                    $clean = (string) json_encode(['id' => 7, $key => Scrubber::FILTERED], $flags);
+                }
+                // The text is in one JSON string, and then in two.
+                for ($level = 0; $level < 2; $level++) {
+                    $text = substr((string) json_encode($text, $flags), 1, -1);
+                    $clean = substr((string) json_encode($clean, $flags), 1, -1);
+
+                    self::assertSame($clean, $scrubber->scrubText($text));
+                    self::assertSame("sent {$clean} now", $scrubber->scrubText("sent {$text} now"));
+                }
+            }
         }
     }
 
