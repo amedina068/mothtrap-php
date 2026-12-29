@@ -170,7 +170,7 @@ final class ExceptionChainTest extends TestCase
         $client->flush();
 
         self::assertSame(
-            ['orderId' => 42, 'gateway' => 'mail ana@example.com', 'apiToken' => '[Filtered]', 'retry' => false],
+            ['orderId' => 42, 'gateway' => 'mail [Filtered]', 'apiToken' => '[Filtered]', 'retry' => false],
             (array) $this->transport->events()[0]['contexts']['exception'],
         );
     }

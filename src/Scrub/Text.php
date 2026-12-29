@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Mothtrap\Scrub;
 
 use Mothtrap\Scrubber;
+use Mothtrap\UserEmails;
 
 /**
  * The rules for the known forms of a secret in a text: a token, a private key
@@ -60,6 +61,11 @@ final class Text
 
     private const BASIC = '~\b(basic\s++)([A-Za-z0-9+/]{2,}+={0,2})~i';
 
+    /** A match starts only at the start of a run of name characters, or at the end of the last match. So a long run needs one read. */
+    public const EMAIL = '~(?:\G|(?<![A-Za-z0-9._%+\-]))[A-Za-z0-9._%+\-]++@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}~';
+
+    private const ENCODED_EMAIL = '~(?<![A-Za-z0-9._%+\-])(?:[A-Za-z0-9._+\-]|%(?!40))++%40[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}~';
+
     private const KEY_NAME = '[A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----';
 
     private const KEY_BEGIN = '~-----BEGIN ' . self::KEY_NAME . '~';
@@ -67,8 +73,16 @@ final class Text
     /** The line after the body of a private key. */
     private const KEY_LINE = '~-----(?:END ' . self::KEY_NAME . '|BEGIN )~';
 
-    /** The first characters of the body of a private key. */
-    private const KEY_BODY = '~^(?:\s|\\\\++[nr])*+[A-Za-z0-9+/=]{16}~';
+    /** A line end in a text and in JSON text, where each line can also be a string. */
+    private const KEY_BREAK = '(?:[\s"\',]|\\\\++[nr"])';
+
+    /**
+     * The first characters of the body of a private key. Lines such as "Proc-Type: 4,ENCRYPTED"
+     * and "Comment: x" can come before the body.
+     */
+    private const KEY_BODY = '~^(?:[^\-]{0,64}?[A-Za-z0-9+/=]{16}|[ \t\r]*+(?:\n|\\\\++n)\s*+[A-Za-z0-9+/=]{4}'
+        . '|' . self::KEY_BREAK . '++(?:Proc-Type|DEK-Info|Version|Comment|MessageID|Hash|Charset):'
+        . '|(?:' . self::KEY_BREAK . '++[A-Za-z][A-Za-z0-9\-]{0,40}: [^\n\\\\]{0,200}){1,10}' . self::KEY_BREAK . '++[A-Za-z0-9+/=]{16})~';
 
     private const UUID = '~^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$~iD';
 
@@ -110,7 +124,7 @@ final class Text
         if (stripos($text, 'basic') !== false) {
             $text = preg_replace_callback(self::BASIC, self::basic(...), $text) ?? Scrubber::NOT_SCRUBBED;
         }
-        if (! $rules->isSource && str_contains($text, '--')) {
+        if (str_contains($text, '--')) {
             $text = Fields::options($text, $rules);
         }
         if ($hasAddress) {
@@ -119,8 +133,18 @@ final class Text
         if ($hasEncodedAddress) {
             $text = Logins::ofHosts($text, true) ?? Scrubber::NOT_SCRUBBED;
         }
+        if ($rules->ofUser) {
+            // The app gives the address of a user on purpose, so only a login goes.
+            $text = UserEmails::filter($text) ?? Scrubber::NOT_SCRUBBED;
+        } elseif (! $isId) {
+            $text = self::emails($text);
+        }
 
-        return $isId ? $text : Cards::filter($text, $parent !== '' && Keys::isPhoneId($parent), $rules->ofUser);
+        return match (true) {
+            $isId => $text,
+            $rules->ofUser => Cards::filter($text, $parent !== '' && Keys::isPhoneId($parent), true),
+            default => Cards::filterAll($text),
+        };
     }
 
     private static function tokens(string $text, bool $hasColon): ?string
@@ -164,6 +188,22 @@ final class Text
     }
 
     /**
+     * Filters the email addresses. In the user, they stay, because the app gives them
+     * on purpose. The server filters them only with the setting "Hide email addresses".
+     */
+    public static function emails(string $text): string
+    {
+        if (str_contains($text, '@')) {
+            $text = preg_replace(self::EMAIL, Scrubber::FILTERED, $text) ?? Scrubber::NOT_SCRUBBED;
+        }
+        if (str_contains($text, '%40')) {
+            $text = preg_replace(self::ENCODED_EMAIL, Scrubber::FILTERED, $text) ?? Scrubber::NOT_SCRUBBED;
+        }
+
+        return $text;
+    }
+
+    /**
      * Filters each private key in PEM form, also when its end is cut. A text about
      * the start line stays. The body of a key ends at the next BEGIN line, so the
      * loop reads each part one time.
@@ -187,7 +227,8 @@ final class Text
                 $end = $lineEnd;
             } else {
                 $end = $hasLine ? $line[0][1] : $length;
-                if (preg_match(self::KEY_BODY, substr($text, $body, $end - $body)) !== 1) {
+                // PCRE can stop at one of its limits. Then the text is a key.
+                if (preg_match(self::KEY_BODY, substr($text, $body, $end - $body)) === 0) {
                     $start = $body;
 
                     continue;

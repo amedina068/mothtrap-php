@@ -16,8 +16,6 @@ use Mothtrap\Scrubber;
  */
 final class Cards
 {
-    private const DIGITS = '0123456789';
-
     private const LONGEST = 19;
 
     /** The number of digits of an IMEI, the number of a phone. */
@@ -73,7 +71,19 @@ final class Cards
         [9400, 9499, [16]],
     ];
 
-    private const UUID = '~\G[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}(?![0-9a-z])~i';
+    private const LONG_NUMBER = '~[0-9](?:[ \-]?[0-9]){12}~';
+
+    /** A search for a card number starts at each group of digits. The cost is in characters. */
+    private const COST = 12;
+
+    /** The digits of the double of each digit, together. */
+    private const DOUBLED = [0, 2, 4, 6, 8, 1, 3, 5, 7, 9];
+
+    /** A UUID in group 1, or a group of digits. */
+    private const GROUP = '~((?<![0-9a-z])[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}(?![0-9a-z]))|[0-9]++~i';
+
+    /** A UUID in group 1, or 13 to 19 digits. */
+    private const NUMBER = '~((?<![0-9a-z])[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}(?![0-9a-z]))|[0-9](?:[ \-]?[0-9]){12,18}~i';
 
     /**
      * @param  bool  $isPhone  The key of the text is "imei". Then a number of 15 digits stays.
@@ -82,28 +92,19 @@ final class Cards
     public static function filter(string $text, bool $isPhone = false, bool $ofUser = false): string
     {
         // Most texts have no 13 digits in a row, so this check comes first.
-        $found = preg_match('~[0-9](?:[ \-]?[0-9]){12}~', $text);
+        $found = preg_match(self::LONG_NUMBER, $text);
         if ($found !== 1) {
             // PCRE can stop at one of its limits.
             return $found === 0 ? $text : Scrubber::NOT_SCRUBBED;
         }
         $edits = new Edits($text);
-        $length = strlen($text);
         $index = 0;
-        // True after a letter or a digit. No UUID starts there.
-        $inWord = false;
         // True when no digit is before the group, or only one that is not a part of its run.
         $startsRun = true;
-        while ($index < $length) {
-            $byte = $text[$index];
-            if (! $inWord && ($text[$index + 8] ?? '') === '-' && ctype_xdigit($byte) && preg_match(self::UUID, $text, $match, 0, $index) === 1) {
+        while (($found = preg_match(self::GROUP, $text, $match, PREG_OFFSET_CAPTURE, $index)) === 1) {
+            [$group, $index] = $match[0];
+            if (isset($match[1])) {
                 $index += 36;
-
-                continue;
-            }
-            if (! ctype_digit($byte)) {
-                $inWord = ctype_alnum($byte);
-                $index++;
 
                 continue;
             }
@@ -118,13 +119,38 @@ final class Cards
                 $index = $end;
                 $startsRun = true;
             } else {
-                $index += strspn($text, self::DIGITS, $index);
+                $index += strlen($group);
                 $startsRun = self::nextDigit($text, $index, false) === null;
             }
-            $inWord = true;
+        }
+        if ($found === false) {
+            return Scrubber::NOT_SCRUBBED;
         }
 
         return $edits->finish();
+    }
+
+    /**
+     * Filters each number with 13 to 19 digits and a correct check digit, also
+     * when no brand has its first digits. The server lets such a number stay, but
+     * version 0.9.0 of the SDK filtered it. No card number starts with 0, 1 or 20. A
+     * time in milliseconds starts with 1, and a date such as 20261224 with 20.
+     */
+    public static function filterAll(string $text): string
+    {
+        $text = self::filter($text);
+
+        return preg_replace_callback(self::NUMBER, static function (array $match): string {
+            $digits = str_replace([' ', '-'], '', $match[0]);
+
+            return isset($match[1]) || $digits[0] < '2' || str_starts_with($digits, '20') || ! self::luhn($digits) ? $match[0] : Scrubber::FILTERED;
+        }, $text) ?? Scrubber::NOT_SCRUBBED;
+    }
+
+    /** The cost of the rule for the budget of an event. */
+    public static function cost(string $text): int
+    {
+        return preg_match(self::LONG_NUMBER, $text) === 1 ? self::COST * (int) preg_match_all('~[0-9]++~', $text) : 0;
     }
 
     /**
@@ -138,7 +164,7 @@ final class Cards
         }
         $before = $index > 1 ? $text[$index - 2] : '';
 
-        return ! (ctype_alnum($before) || $before === '+' || $before > "\x7F");
+        return ! (Ascii::isAlnum($before) || $before === '+' || $before > "\x7F");
     }
 
     /**
@@ -164,40 +190,40 @@ final class Cards
 
     /**
      * The end of the longest card number that starts at the index. The search
-     * reads at most 20 digits.
+     * reads the groups of digits up to 19 digits.
      */
     private static function cardEnd(string $text, int $start, bool $startsRun, bool $isPhone): ?int
     {
         $number = '';
         $end = $start;
-        $group = 0;
         $hasShortGroup = false;
         $card = null;
-        while (($at = self::nextDigit($text, $end, $number === '')) !== null) {
-            if ($at > $end) {
-                $hasShortGroup = $hasShortGroup || $group < self::SHORTEST_GROUP;
-                $group = 0;
+        $lengths = null;
+        while (true) {
+            $size = strspn($text, Ascii::DIGITS, $end, self::LONGEST + 1);
+            $number .= substr($text, $end, $size);
+            $end += $size;
+            $count = strlen($number);
+            if ($count >= 4) {
+                $lengths ??= self::lengths($number);
             }
-            if (strlen($number) === self::LONGEST) {
+            if ($lengths === [] || $count > self::LONGEST) {
                 break;
             }
-            $number .= $text[$at];
-            $group++;
-            $end = $at + 1;
-            $count = strlen($number);
-            if ($count === 4 && self::lengths($number) === []) {
-                return null;
+            $next = self::nextDigit($text, $end, false);
+            if ($lengths !== null && in_array($count, $lengths, true) && ! ($isPhone && $count === self::PHONE_DIGITS)) {
+                // The number of a parcel in the United States has 20 or 22 digits,
+                // and starts with 94.
+                $isUsual = ! $hasShortGroup && $size >= self::SHORTEST_GROUP && ! str_starts_with($number, '94');
+                if (($isUsual || ($startsRun && $next === null)) && self::luhn($number)) {
+                    $card = $end;
+                }
             }
-            if (ctype_digit($text[$end] ?? '') || ($isPhone && $count === self::PHONE_DIGITS)) {
-                continue;
+            $hasShortGroup = $hasShortGroup || $size < self::SHORTEST_GROUP;
+            if ($next === null || $count === self::LONGEST || ($hasShortGroup && ! $startsRun)) {
+                break;
             }
-            $isRun = $startsRun && self::nextDigit($text, $end, false) === null;
-            // The number of a parcel in the United States has 20 or 22 digits,
-            // and starts with 94.
-            $isUsual = ! $hasShortGroup && $group >= self::SHORTEST_GROUP && ! str_starts_with($number, '94');
-            if (($isRun || $isUsual) && in_array($count, self::lengths($number), true) && self::luhn($number)) {
-                $card = $end;
-            }
+            $end = $next;
         }
 
         return $card;
@@ -222,19 +248,21 @@ final class Cards
     private static function nextDigit(string $text, int $index, bool $first): ?int
     {
         $byte = $text[$index] ?? '';
-        if (ctype_digit($byte)) {
+        if (Ascii::isDigits($byte)) {
             return $index;
         }
 
-        return ! $first && ($byte === ' ' || $byte === '-') && ctype_digit($text[$index + 1] ?? '') ? $index + 1 : null;
+        return ! $first && ($byte === ' ' || $byte === '-') && Ascii::isDigits($text[$index + 1] ?? '') ? $index + 1 : null;
     }
 
     private static function luhn(string $digits): bool
     {
         $sum = 0;
-        foreach (str_split(strrev($digits)) as $index => $digit) {
-            $digit = (int) $digit * ($index % 2 + 1);
-            $sum += $digit > 9 ? $digit - 9 : $digit;
+        $isSecond = false;
+        for ($index = strlen($digits) - 1; $index >= 0; $index--) {
+            $digit = (int) $digits[$index];
+            $sum += $isSecond ? self::DOUBLED[$digit] : $digit;
+            $isSecond = ! $isSecond;
         }
 
         return $sum % 10 === 0;

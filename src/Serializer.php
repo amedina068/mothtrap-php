@@ -124,7 +124,9 @@ final class Serializer
             return $text;
         }
 
-        return self::start($scrubber === null ? $text : $scrubber->scrubStart($text, $max), $max - 3) . '...';
+        $text = $scrubber === null ? $text : $scrubber->scrubStart($text, $max);
+
+        return $text === self::TRUNCATED ? $text : self::start($text, $max - 3) . '...';
     }
 
     /**

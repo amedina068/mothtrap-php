@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Mothtrap\Scrub;
 
+use stdClass;
+
 /**
  * What a key with the rule Unclear tells about its value. The rules read the key
  * one time, and then each item of a long list needs only these facts.
@@ -158,10 +160,10 @@ final class Facts
     public static function isSecretPart(string $name, string $before, string $value, Secret $rule): bool
     {
         $exact = Keys::exact($name);
-        $isId = ctype_digit($value);
+        $isId = Ascii::isDigits($value);
 
         return match ($rule) {
-            Secret::No => false,
+            Secret::No, Secret::Random => false,
             Secret::Unclear => (new self($name, $before))->isSecretText($value),
             // "/pins/44" is a pin on a map, and "/unlock/4821" is a secret.
             Secret::Yes => $exact !== 'pin' || strcasecmp($before, 'pins') !== 0 || ! $isId,
@@ -358,6 +360,24 @@ final class Facts
      * The name of a class, for example "PBKDF2SHA1PasswordHasher", and a UUID do
      * not have one.
      */
+    /**
+     * True for a text such as "Zq7Rk2Lm9Xp4Vt8B": one word with a small letter, a
+     * capital and a digit, that is not the name of a class. A hash with 32 or more
+     * characters is also random. In a list and in an object, each item counts.
+     */
+    public static function isRandom(mixed $value): bool
+    {
+        if ($value instanceof stdClass || is_array($value)) {
+            return array_filter((array) $value, self::isRandom(...)) !== [];
+        }
+        if (! is_string($value)) {
+            return false;
+        }
+
+        return Text::isTokenLike($value) || preg_match('~^(?=[^a-z]*+[a-z])(?=[^A-Z]*+[A-Z])(?=[^0-9]*+[0-9])[A-Za-z0-9_\-]{16,}$~D', $value) === 1
+            && self::isLongToken($value);
+    }
+
     private static function isLongToken(string $value): bool
     {
         preg_match_all('~[A-Za-z0-9]{16,}+~', $value, $parts);
@@ -406,6 +426,6 @@ final class Facts
     /** True for the cause of an error: two or more words, for example "card_declined" and "E_TIMEOUT". */
     private static function isCause(string $value): bool
     {
-        return strlen($value) <= Keys::MAX_PARENT && preg_match('~^(?:[A-Za-z][a-z]*|[A-Z]+)(?:[_\-.](?:[A-Za-z][a-z]*|[A-Z]+))+$~D', $value) === 1;
+        return strlen($value) <= Keys::MAX_PARENT && preg_match('~^(?:[A-Za-z][a-z]*|[A-Z]{2,})(?:[_\-.](?:[A-Za-z][a-z]*|[A-Z]{2,}))+$~D', $value) === 1;
     }
 }

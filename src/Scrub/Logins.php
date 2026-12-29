@@ -52,6 +52,12 @@ final class Logins
     /** More marks of a password. In other texts, they are around an address or in a path. */
     private const BRACKETS = ')/[]{}\'"`<>\\';
 
+    /**
+     * With one of these passwords, the token is in the place of the user, for
+     * example https://TOKEN:x-oauth-basic@github.com.
+     */
+    private const NO_PASSWORDS = ['', 'x', 'X', 'x-oauth-basic'];
+
     private const MAX_PORT_DIGITS = 5;
 
     /** The longest part of a time after its last ":", for example "55.123456+00". */
@@ -82,7 +88,7 @@ final class Logins
         while (($isFound = preg_match($encoded ? self::ENCODED_URL_START : self::URL_START, $text, $match, PREG_OFFSET_CAPTURE, $index)) === 1) {
             $found = $match[0][1];
             $start = $index = $found + strlen($match[0][0]);
-            if ($found === 0 || ! ctype_alnum($text[$found - 1])) {
+            if ($found === 0 || ! Ascii::isAlnum($text[$found - 1])) {
                 continue;
             }
             [$colon, $password, $at, $hasAddress, $index] = self::readLogin($text, $start, $encoded);
@@ -91,8 +97,9 @@ final class Logins
             }
             $from = $start;
             if ($colon !== null && $colon < $at) {
-                $isAddress = $hasAddress || str_contains(substr($text, $start, $colon - $start), '%40');
-                $from = $isAddress ? $start : $password;
+                $user = substr($text, $start, $colon - $start);
+                $isName = ! $hasAddress && ! str_contains($user, '%40') && self::isName($user, substr($text, $password, $at - $password));
+                $from = $isName ? $password : $start;
             } elseif (strpbrk(substr($text, $start, $at - $start), ',;()[]') !== false) {
                 // A list of hosts is not a login.
                 continue;
@@ -103,6 +110,12 @@ final class Logins
         }
 
         return $isFound === false ? null : $edits->finish();
+    }
+
+    /** False when the user of a login is a token. */
+    public static function isName(string $user, string $password): bool
+    {
+        return $user === '' || ! in_array($password, self::NO_PASSWORDS, true);
     }
 
     /**
@@ -250,7 +263,7 @@ final class Logins
             $end = $first + strlen($password);
             $clear = $encoded ? (string) preg_replace('~[\x80-\xFF]~', '?', self::decoded($password)) : $password;
             [$mark, $next] = self::character($text, $wholeEnd, $encoded);
-            $isServer = $mark === '/' || ($mark === ':' && ctype_digit(self::character($text, $next, $encoded)[0]));
+            $isServer = $mark === '/' || ($mark === ':' && Ascii::isDigits(self::character($text, $next, $encoded)[0]));
             if (! $encoded && self::isList($clear)) {
                 // Only the first address of a list can be a login.
                 $isServer = false;
@@ -271,7 +284,7 @@ final class Logins
                 continue;
             }
             if (self::isPassword($user, $clear, $isServer)) {
-                $edits->replace($first, $end, Scrubber::FILTERED);
+                $edits->replace(self::isName($user, $clear) ? $first : $start, $end, Scrubber::FILTERED);
             }
         }
 
@@ -357,8 +370,8 @@ final class Logins
         $first = substr($text, 0, strcspn($text, self::BRACKETS));
         // "localhost:8080/users/ana@example.com", "app.php:12)ana@example.com" and "10:30]ana@example.com"
         $isHost = str_contains($user, '.') || preg_match('~(?<![a-z])localhost$~iD', $user) === 1;
-        $isPort = $isHost && ctype_digit($first) && strlen($first) <= self::MAX_PORT_DIGITS;
-        $isTime = ctype_digit($user) && ctype_digit($first[0] ?? '') && strlen($first) <= self::MAX_SECONDS;
+        $isPort = $isHost && Ascii::isDigits($first) && strlen($first) <= self::MAX_PORT_DIGITS;
+        $isTime = Ascii::isDigits($user) && Ascii::isDigits($first[0] ?? '') && strlen($first) <= self::MAX_SECONDS;
 
         return ! ($isPort || $isTime || preg_match(self::LABEL, $user) === 1);
     }
@@ -409,8 +422,8 @@ final class Logins
             return preg_match('~^[A-Za-z_]{2,}$~D', $name) !== 1 || ! self::isMailbox($value);
         }
         // "10:30:55.123Z,ana@example.com" and "db.test:5432,ana@example.com"
-        $isTime = ctype_digit($user) && strlen($before) <= self::MAX_SECONDS && preg_match('~^[0-9][0-9.+\-Z]*$~D', $before) === 1;
-        $isPort = str_contains($user, '.') && ctype_digit($before) && strlen($before) <= self::MAX_PORT_DIGITS;
+        $isTime = Ascii::isDigits($user) && strlen($before) <= self::MAX_SECONDS && preg_match('~^[0-9][0-9.+\-Z]*$~D', $before) === 1;
+        $isPort = str_contains($user, '.') && Ascii::isDigits($before) && strlen($before) <= self::MAX_PORT_DIGITS;
 
         return ! (($isTime || $isPort) && self::isMailbox($last));
     }

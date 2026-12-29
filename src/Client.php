@@ -9,6 +9,7 @@ use ErrorException;
 use Mothtrap\Event\EventArray;
 use Mothtrap\Event\EventFactory;
 use Mothtrap\Event\RequestCollector;
+use Mothtrap\Scrub\Budget;
 use Mothtrap\Transport\FileStateStore;
 use Mothtrap\Transport\HttpTransport;
 use Mothtrap\Transport\LossLog;
@@ -423,6 +424,7 @@ final class Client
      */
     public function captureException(Throwable $throwable, array $mechanism = [], ?Level $level = null, array $fields = []): ?string
     {
+        $outer = Budget::start();
         try {
             if (isset($this->captured[$throwable])) {
                 return null;
@@ -446,6 +448,8 @@ final class Client
             $this->logger->error('captureException failed: ' . $error->getMessage());
 
             return null;
+        } finally {
+            Budget::stop($outer);
         }
     }
 
@@ -479,6 +483,7 @@ final class Client
      */
     public function captureMessage(string $message, Level|string $level = Level::Info, array $params = [], array $fields = []): ?string
     {
+        $outer = Budget::start();
         try {
             $level = is_string($level) ? Level::fromLogLevel($level) : $level;
             $formatted = null;
@@ -494,6 +499,8 @@ final class Client
             $this->logger->error('captureMessage failed: ' . $error->getMessage());
 
             return null;
+        } finally {
+            Budget::stop($outer);
         }
     }
 
@@ -505,6 +512,7 @@ final class Client
      */
     public function captureEvent(array $event, ?Throwable $hint = null): ?string
     {
+        $outer = Budget::start();
         try {
             if (empty($event['message']) && empty($event['exceptions'])) {
                 $this->logger->error('captureEvent() got an event with no message and no exceptions, so the SDK dropped it. The server refuses such an event.');
@@ -517,6 +525,8 @@ final class Client
             $this->logger->error('captureEvent failed: ' . $error->getMessage());
 
             return null;
+        } finally {
+            Budget::stop($outer);
         }
     }
 
@@ -653,6 +663,7 @@ final class Client
         Level $level = Level::Info,
         array $data = [],
     ): void {
+        $outer = Budget::startBreadcrumb();
         try {
             if (! $this->options->enabled || $this->options->maxBreadcrumbs === 0) {
                 return;
@@ -673,6 +684,8 @@ final class Client
             $this->getScope()->addBreadcrumb($crumb);
         } catch (Throwable $error) {
             $this->logger->error('addBreadcrumb failed: ' . $error->getMessage());
+        } finally {
+            Budget::stop($outer);
         }
     }
 
@@ -1002,8 +1015,7 @@ final class Client
         $this->added = [];
         $scrubbed = [];
         if ($this->options->scrub) {
-            $scope->scrubBreadcrumbs($this->scrubBreadcrumb(...));
-            $scrubbed = $scope->getBreadcrumbs();
+            $scrubbed = $scope->scrubBreadcrumbs($this->scrubBreadcrumb(...));
         }
         $event = $scope->applyTo(self::userAsArray($event));
 
@@ -1107,7 +1119,7 @@ final class Client
         $collector = new RequestCollector($this->options);
         /** @var array<string, mixed> $server */
         $server = $_SERVER;
-        $data = $collector->collect($server, $_GET, $_POST, static fn(): string => (string) file_get_contents('php://input'));
+        $data = Budget::forRequest(static fn(): ?array => $collector->collect($server, $_GET, $_POST, static fn(): string => (string) file_get_contents('php://input')));
         if ($data === null) {
             return $event;
         }
@@ -1185,6 +1197,15 @@ final class Client
     private function applyBudget(array $event): array
     {
         $scrubber = $this->textScrubber();
+        $cut = static function (array $fields, string $name) use ($scrubber): array {
+            if (is_string($fields[$name] ?? null)) {
+                $fields[$name] = Serializer::cut($fields[$name], 8192, $scrubber);
+            }
+
+            return $fields;
+        };
+        $event = EventArray::mapKey($event, 'message', static fn(array $message): array => $cut($cut($message, 'formatted'), 'template'));
+        $event = EventArray::mapEach($event, 'exceptions', static fn(array $exception): array => $cut($exception, 'message'));
         if (array_key_exists('extra', $event)) {
             $value = Serializer::value($event['extra'], scrubber: $scrubber);
             $event['extra'] = is_array($value) ? $value : ['value' => $value];
@@ -1230,13 +1251,13 @@ final class Client
                         $data = Serializer::value($crumb['data'], 3, $scrubber);
                         $crumb['data'] = is_array($data) ? $data : ['value' => $data];
                     }
-                    $crumbs[] = $crumb;
+                    $crumbs[] = $cut($crumb, 'message');
                 }
             }
             $event['breadcrumbs'] = $crumbs;
         }
         if (is_array($event['request'] ?? null) && array_key_exists('body', $event['request'])) {
-            $event['request']['body'] = Serializer::value($event['request']['body'], scrubber: $scrubber);
+            $event['request']['body'] = Budget::forRequest(static fn(): mixed => Serializer::value($event['request']['body'], scrubber: $scrubber));
         }
         foreach (['transaction' => 200, 'logger' => 64, 'environment' => 64, 'release' => 200, 'dist' => 64, 'server_name' => 256] as $field => $max) {
             if (isset($event[$field]) && is_string($event[$field])) {
@@ -1266,58 +1287,15 @@ final class Client
 
     /**
      * @param  array<mixed>  $event
-     * @param  list<array<string, mixed>>  $scrubbed  The breadcrumbs of the scope. They are scrubbed.
+     * @param  array<int, array<string, mixed>>  $scrubbed  The breadcrumbs of the scope that are scrubbed.
      * @return array<mixed>
      */
     private function scrub(array $event, array $scrubbed): array
     {
         $scrubber = $this->scrubber;
-        // It can be the template of the route.
-        $transaction = is_string($event['transaction'] ?? null) ? $event['transaction'] : '';
-        $event = EventArray::mapKey($event, 'request', static function (array $request) use ($scrubber, $transaction): array {
-            $form = false;
-            $headers = is_array($request['headers'] ?? null) ? $request['headers'] : [];
-            foreach ($headers as $name => $value) {
-                if (strtolower((string) $name) === 'content-type' && is_string($value)) {
-                    $form = str_starts_with(strtolower(trim($value)), 'application/x-www-form-urlencoded');
-                }
-            }
-            foreach (['query', 'body', 'headers', 'env', 'cookies'] as $field) {
-                $value = $request[$field] ?? null;
-                if ($value === null) {
-                    continue;
-                }
-                $request[$field] = match (true) {
-                    $field === 'query' && is_string($value) => $scrubber->scrubQueryString($value),
-                    $field === 'body' && is_string($value) => $scrubber->scrubBody($value, $form),
-                    $field === 'headers' && is_array($value) => $scrubber->scrubHeaders($value),
-                    $field === 'cookies' && is_array($value) => array_map(static fn(mixed $cookie): mixed => $cookie === '' ? $cookie : Scrubber::FILTERED, $value),
-                    default => $scrubber->scrubInput($value),
-                };
-            }
-            if (is_string($request['url'] ?? null)) {
-                $request['url'] = $scrubber->scrubUrl($request['url'], $transaction);
-            }
-
-            return $request;
-        });
-        if (isset($event['extra'])) {
-            $event['extra'] = $scrubber->scrubDeep($event['extra']);
-        }
-        $event = EventArray::mapKey($event, 'contexts', $scrubber->scrubContexts(...));
-        $event = EventArray::mapKey($event, 'tags', $scrubber->scrubTags(...));
-        $event = EventArray::mapKey($event, 'fingerprint', static fn(array $parts): array => array_map(static fn(mixed $part): mixed => is_string($part) ? $scrubber->scrubText($part) : $part, $parts));
-        if (is_string($event['transaction'] ?? null)) {
-            $event['transaction'] = $scrubber->scrubPath($scrubber->scrubText($event['transaction']));
-        }
-        if (is_array($event['breadcrumbs'] ?? null)) {
-            // The breadcrumbs of the scope are at the start of the list. An
-            // event processor can change them. Then they need a new scrub.
-            foreach (array_values($event['breadcrumbs']) as $index => $crumb) {
-                $same = isset($scrubbed[$index]) && $crumb === $scrubbed[$index];
-                $event['breadcrumbs'][$index] = is_array($crumb) && ! $same ? $this->scrubBreadcrumb($crumb) : $crumb;
-            }
-        }
+        // The rules read a limited number of characters for one event. After it, a
+        // text becomes [Truncated]. So the parts that tell most about the error come first.
+        Budget::useAll();
         $event = EventArray::mapKey($event, 'message', static function (array $message) use ($scrubber): array {
             foreach (['formatted', 'template'] as $field) {
                 if (is_string($message[$field] ?? null)) {
@@ -1348,10 +1326,18 @@ final class Client
         }
         $lines = &$this->scrubbedLines;
         $scrubLine = static function (mixed $line) use ($scrubber, &$lines): mixed {
-            return is_string($line) ? $lines[$line] ??= $scrubber->scrubLine($line) : $line;
+            if (! is_string($line) || isset($lines[$line])) {
+                return is_string($line) ? $lines[$line] : $line;
+            }
+            $clean = $scrubber->scrubLine($line);
+            if (! Budget::isOver()) {
+                $lines[$line] = $clean;
+            }
+
+            return $clean;
         };
 
-        return EventArray::mapFrames($event, static function (array $frame) use ($scrubber, $scrubLine): array {
+        $event = EventArray::mapFrames($event, static function (array $frame) use ($scrubber, $scrubLine): array {
             if (isset($frame['vars'])) {
                 $frame['vars'] = $scrubber->scrubDeep($frame['vars']);
             }
@@ -1368,6 +1354,58 @@ final class Client
 
             return $frame;
         });
+        // It can be the template of the route.
+        $transaction = is_string($event['transaction'] ?? null) ? $event['transaction'] : '';
+        if (is_string($event['transaction'] ?? null)) {
+            $event['transaction'] = $scrubber->scrubPath($scrubber->scrubText($event['transaction']));
+        }
+        $event = EventArray::mapKey($event, 'tags', $scrubber->scrubTags(...));
+        $event = EventArray::mapKey($event, 'fingerprint', static fn(array $parts): array => array_map(static fn(mixed $part): mixed => is_string($part) ? $scrubber->scrubText($part) : $part, $parts));
+        if (isset($event['extra'])) {
+            $event['extra'] = $scrubber->scrubDeep($event['extra']);
+        }
+        $event = EventArray::mapKey($event, 'contexts', $scrubber->scrubContexts(...));
+        if (is_array($event['breadcrumbs'] ?? null)) {
+            // The breadcrumbs of the scope are at the start of the list. An
+            // event processor can change them. Then they need a new scrub. The last
+            // breadcrumbs tell most about the error.
+            $event['breadcrumbs'] = array_values($event['breadcrumbs']);
+            foreach (array_reverse($event['breadcrumbs'], true) as $index => $crumb) {
+                $same = isset($scrubbed[$index]) && $crumb === $scrubbed[$index];
+                $event['breadcrumbs'][$index] = is_array($crumb) && ! $same ? $this->scrubBreadcrumb($crumb) : $crumb;
+            }
+        }
+
+        // A client writes this data, so it comes last and has its own limit.
+        $event = Budget::forRequest(static fn(): array => EventArray::mapKey($event, 'request', static function (array $request) use ($scrubber, $transaction): array {
+            $form = false;
+            $headers = is_array($request['headers'] ?? null) ? $request['headers'] : [];
+            foreach ($headers as $name => $value) {
+                if (strtolower((string) $name) === 'content-type' && is_string($value)) {
+                    $form = str_starts_with(strtolower(trim($value)), 'application/x-www-form-urlencoded');
+                }
+            }
+            foreach (['query', 'body', 'headers', 'env', 'cookies'] as $field) {
+                $value = $request[$field] ?? null;
+                if ($value === null) {
+                    continue;
+                }
+                $request[$field] = match (true) {
+                    $field === 'query' && is_string($value) => $scrubber->scrubQueryString($value),
+                    $field === 'body' && is_string($value) => $scrubber->scrubBody($value, $form),
+                    $field === 'headers' && is_array($value) => $scrubber->scrubHeaders($value),
+                    $field === 'cookies' && is_array($value) => array_map(static fn(mixed $cookie): mixed => $cookie === '' ? $cookie : Scrubber::FILTERED, $value),
+                    default => $scrubber->scrubInput($value),
+                };
+            }
+            if (is_string($request['url'] ?? null)) {
+                $request['url'] = $scrubber->scrubUrl($request['url'], $transaction);
+            }
+
+            return $request;
+        }));
+
+        return $event;
     }
 
     /**

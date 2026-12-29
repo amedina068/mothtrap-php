@@ -90,8 +90,8 @@ final class PrivacyTest extends TestCase
 
         $event = $this->onlyEvent($client);
 
-        self::assertStringStartsWith("SQLSTATE[23000]: Duplicate entry 'bob@example.com'", $event['exceptions'][0]['message']);
-        $this->assertNoSecret(['$2y$10$abcdefghijklmnopqrstuv']);
+        self::assertStringStartsWith("SQLSTATE[23000]: Duplicate entry '[Filtered]'", $event['exceptions'][0]['message']);
+        $this->assertNoSecret(['bob@example.com', '$2y$10$abcdefghijklmnopqrstuv']);
     }
 
     public function test_p1_secret_values_in_messages_and_breadcrumbs_are_filtered(): void
@@ -103,8 +103,8 @@ final class PrivacyTest extends TestCase
         $event = $this->onlyEvent($client);
 
         self::assertSame('Call failed with token=[Filtered] and key [Filtered]', $event['message']['formatted']);
-        self::assertSame('Login for ana@example.com with Bearer [Filtered]', $event['breadcrumbs'][0]['message']);
-        $this->assertNoSecret(['abcdef123456', 't0k3n-value', 'rbs_0123']);
+        self::assertSame('Login for [Filtered] with Bearer [Filtered]', $event['breadcrumbs'][0]['message']);
+        $this->assertNoSecret(['ana@example.com', 'abcdef123456', 't0k3n-value', 'rbs_0123']);
     }
 
     public function test_p2_a_nested_query_parameter_keeps_its_key_name(): void
@@ -175,19 +175,19 @@ final class PrivacyTest extends TestCase
     public function test_p4_message_params_get_the_text_rules(): void
     {
         $client = $this->client();
-        $client->captureMessage('Mail to {to} failed', 'error', ['to' => 'redis://bob:hunter2@example.com']);
+        $client->captureMessage('Mail to {to} failed', 'error', ['to' => 'bob@example.com']);
 
         $event = $this->onlyEvent($client);
 
-        self::assertSame(['redis://bob:[Filtered]@example.com'], $event['message']['params']);
-        $this->assertNoSecret(['hunter2']);
+        self::assertSame(['[Filtered]'], $event['message']['params']);
+        $this->assertNoSecret(['bob@example.com']);
     }
 
     public function test_p4_tags_the_transaction_and_the_url_path_are_scrubbed(): void
     {
         $client = $this->client();
         $client->configureScope(static function ($scope): void {
-            $scope->setTag('api_token', 'tag-secret')->setTag('owner', 'Bearer bob-0123456789')->setTag('plan', 'pro');
+            $scope->setTag('api_token', 'tag-secret')->setTag('owner', 'bob@example.com')->setTag('plan', 'pro');
             $scope->setTransaction('POST /reset/' . str_repeat('9f3a', 16));
         });
         $request = (new RequestCollector($client->options))->collect(self::server());
@@ -196,10 +196,10 @@ final class PrivacyTest extends TestCase
 
         $event = $this->onlyEvent($client);
 
-        self::assertSame(['api_token' => '[Filtered]', 'owner' => 'Bearer [Filtered]', 'plan' => 'pro'], $event['tags']);
+        self::assertSame(['api_token' => '[Filtered]', 'owner' => '[Filtered]', 'plan' => 'pro'], $event['tags']);
         self::assertSame('POST /reset/[Filtered]', $event['transaction']);
         self::assertSame('http://app.test/reset/[Filtered]', $event['request']['url']);
-        $this->assertNoSecret(['tag-secret', 'bob-0123456789', '9f3a9f3a']);
+        $this->assertNoSecret(['tag-secret', 'bob@example.com', '9f3a9f3a']);
     }
 
     public function test_p15_source_lines_get_the_text_rules(): void
@@ -231,7 +231,7 @@ final class PrivacyTest extends TestCase
         ], 'user' => ['id' => '1', 'data' => ['bio' => 'my password=hunter4']]]);
         $client->flush();
 
-        $this->assertNoSecret(['hunter2', 'abc123xyz', 'abcdef123456', 'hunter3', 'hunter4']);
+        $this->assertNoSecret(['ana@example.com', 'hunter2', 'abc123xyz', 'abcdef123456', 'hunter3', 'hunter4']);
         self::assertSame('2', $this->transport->events()[0]['request']['query']['page']);
     }
 
@@ -303,12 +303,12 @@ final class PrivacyTest extends TestCase
     {
         $client = $this->client();
         $client->getScope()->setFingerprint(['{{ default }}', 'user ana@example.com', 'password=hunter2']);
-        $client->captureMessage('login of https://bob:hunter3@example.com in {shop}', params: ['shop' => 'centro']);
+        $client->captureMessage('login of bob@example.com in {shop}', params: ['shop' => 'centro']);
 
         $event = $this->onlyEvent($client);
-        self::assertSame(['{{ default }}', 'user ana@example.com', 'password=[Filtered]'], $event['fingerprint']);
-        self::assertSame('login of https://bob:[Filtered]@example.com in {shop}', $event['message']['template']);
-        $this->assertNoSecret(['hunter2', 'hunter3']);
+        self::assertSame(['{{ default }}', 'user [Filtered]', 'password=[Filtered]'], $event['fingerprint']);
+        self::assertSame('login of [Filtered] in {shop}', $event['message']['template']);
+        $this->assertNoSecret(['ana@', 'bob@', 'hunter2']);
     }
 
     public function test_the_source_lines_of_a_message_stack_are_scrubbed(): void

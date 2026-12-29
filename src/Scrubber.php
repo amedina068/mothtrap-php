@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Mothtrap;
 
+use Mothtrap\Scrub\Ascii;
+use Mothtrap\Scrub\Budget;
 use Mothtrap\Scrub\Cards;
 use Mothtrap\Scrub\Facts;
 use Mothtrap\Scrub\Json;
@@ -11,6 +13,7 @@ use Mothtrap\Scrub\Keys;
 use Mothtrap\Scrub\Rules;
 use Mothtrap\Scrub\Secret;
 use Mothtrap\Scrub\Text;
+use Throwable;
 
 /**
  * Removes secrets before the event leaves the app. The rules are the default
@@ -84,7 +87,7 @@ final class Scrubber
      */
     public function scrubId(string $id): string
     {
-        return ctype_digit($id) ? $id : Text::values($id, '', $this->data, true);
+        return Ascii::isDigits($id) ? $id : Text::values($id, '', $this->data, true);
     }
 
     /**
@@ -95,7 +98,7 @@ final class Scrubber
      */
     public function isSensitive(string $key, string $parent = ''): bool
     {
-        return ! in_array($this->data->rule($key, $parent), [Secret::No, Secret::Unclear], true);
+        return ! in_array($this->data->rule($key, $parent), [Secret::No, Secret::Unclear, Secret::Random], true);
     }
 
     /**
@@ -106,11 +109,11 @@ final class Scrubber
      */
     public function isSecret(string $key, mixed $value): bool
     {
-        if ($this->data->rule($key, '') === Secret::Unclear) {
-            return is_object($value) || (new Facts($key, ''))->holdsSecret($value);
-        }
-
-        return $this->isSensitive($key);
+        return match ($this->data->rule($key, '')) {
+            Secret::Unclear => is_object($value) || (new Facts($key, ''))->holdsSecret($value),
+            Secret::Random => Facts::isRandom($value),
+            default => $this->isSensitive($key),
+        };
     }
 
     /**
@@ -120,7 +123,7 @@ final class Scrubber
      */
     public function scrubUrl(string $url, string $transaction = ''): string
     {
-        return $this->input->url($url, $transaction);
+        return $this->safeText($url, fn(): string => $this->input->url($url, $transaction));
     }
 
     /**
@@ -129,7 +132,7 @@ final class Scrubber
      */
     public function scrubQueryString(string $query): string
     {
-        return $this->input->query($query);
+        return $this->safeText($query, fn(): string => $this->input->query($query));
     }
 
     /**
@@ -138,7 +141,7 @@ final class Scrubber
      */
     public function scrubPath(string $url): string
     {
-        return $this->input->path($url);
+        return $this->safeText($url, fn(): string => $this->input->path($url));
     }
 
     /**
@@ -172,19 +175,44 @@ final class Scrubber
     public function scrubStart(string $text, int $length): string
     {
         $start = Serializer::start($text, $length + 2 * self::CUT_MARGIN);
-        $scrubbed = $this->data->text($start);
+        $scrubbed = $this->filterEncodedAt($this->data->text($start), $length);
         if (strlen($start) === strlen($text)) {
             return $scrubbed;
         }
         // The end can have a part of a secret, for example of a card number. But
         // the text up to the last [Filtered] has no open secret.
         $size = max(0, strlen($scrubbed) - self::CUT_MARGIN);
-        foreach ([self::FILTERED, self::NOT_SCRUBBED] as $mark) {
+        foreach ([self::FILTERED, self::NOT_SCRUBBED, Budget::TRUNCATED] as $mark) {
             $last = strrpos($scrubbed, $mark);
             $size = $last === false ? $size : max($size, $last + strlen($mark));
         }
 
         return function_exists('mb_strcut') ? mb_strcut($scrubbed, 0, $size, 'UTF-8') : substr($scrubbed, 0, $size);
+    }
+
+    /**
+     * Filters the encoded word at the cut, for example "%20ghp_...", when it has a
+     * secret. The rules for a query decode it only after the cut, and then the
+     * start of the secret is not sufficient to find it.
+     */
+    private function filterEncodedAt(string $text, int $length): string
+    {
+        if (! str_contains($text, '%')) {
+            return $text;
+        }
+        // The cut also makes room for "...".
+        $cut = strlen(Serializer::start($text, max(0, $length - 3)));
+        $before = preg_split('~[\s&=+]|%20~', substr($text, max(0, $cut - self::CUT_MARGIN), min($cut, self::CUT_MARGIN)));
+        $after = preg_split('~[\s&=+]|%20~', substr($text, $cut, self::CUT_MARGIN), 2);
+        if ($before === false || $after === false) {
+            return self::NOT_SCRUBBED;
+        }
+        $start = $before[count($before) - 1];
+        $decoded = urldecode($start . $after[0]);
+
+        return $this->data->text($decoded) === $decoded
+            ? $text
+            : substr($text, 0, $cut - strlen($start)) . self::FILTERED . substr($text, $cut + strlen($after[0]));
     }
 
     /**
@@ -195,7 +223,7 @@ final class Scrubber
      */
     public function scrubDeep(mixed $value, string $parent = ''): mixed
     {
-        return ($parent === '' ? $this->data : $this->data->under($parent))->deep($value, $parent);
+        return $this->safe($value, fn(): mixed => ($parent === '' ? $this->data : $this->data->under($parent))->deep($value, $parent));
     }
 
     /**
@@ -206,7 +234,7 @@ final class Scrubber
      */
     public function scrubInput(mixed $value): mixed
     {
-        return $this->input->deep($value);
+        return $this->safe($value, fn(): mixed => $this->input->fieldsOfBody($value));
     }
 
     /**
@@ -220,7 +248,7 @@ final class Scrubber
     public function scrubTags(array $tags): array
     {
         foreach ($tags as $key => $value) {
-            $tags[$key] = $this->data->entry((string) $key, $value);
+            $tags[$key] = $this->safe($value, fn(): mixed => $this->data->entry((string) $key, $value));
         }
 
         return $tags;
@@ -235,7 +263,7 @@ final class Scrubber
     public function scrubContexts(array $contexts): array
     {
         foreach ($contexts as $name => $context) {
-            $contexts[$name] = $this->scrubDeep($context, (string) $name);
+            $contexts[$name] = $this->safe($context, fn(): mixed => $this->data->context((string) $name, $context));
         }
 
         return $contexts;
@@ -252,7 +280,7 @@ final class Scrubber
      */
     public function scrubHeaders(array $headers): array
     {
-        return $this->input->headers($headers);
+        return (array) $this->safe($headers, fn(): array => $this->input->headers($headers));
     }
 
     /**
@@ -263,7 +291,7 @@ final class Scrubber
      */
     public function scrubCrumb(mixed $data): mixed
     {
-        return $this->data->crumb($data);
+        return $this->safe($data, fn(): mixed => $this->data->crumb($data));
     }
 
     /**
@@ -272,7 +300,7 @@ final class Scrubber
      */
     public function scrubBody(string $body, bool $form = false): string
     {
-        return $this->input->body($body, $form);
+        return $this->safeText($body, fn(): string => $this->input->body($body, $form));
     }
 
     /**
@@ -290,5 +318,31 @@ final class Scrubber
     public function scrubCardNumbers(string $text): string
     {
         return Cards::filter($text, false, $this->data->ofUser);
+    }
+
+    /**
+     * Filters the full value when a rule fails. The event must still go out.
+     *
+     * @param  callable(): mixed  $rules
+     */
+    private function safe(mixed $value, callable $rules): mixed
+    {
+        try {
+            return $rules();
+        } catch (Throwable) {
+            return is_array($value) ? array_map(static fn(): string => self::FILTERED, $value) : self::FILTERED;
+        }
+    }
+
+    /**
+     * @param  callable(): string  $rules
+     */
+    private function safeText(string $text, callable $rules): string
+    {
+        try {
+            return $text === '' ? '' : Budget::read($text, $rules);
+        } catch (Throwable) {
+            return self::FILTERED;
+        }
     }
 }

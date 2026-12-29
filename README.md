@@ -278,7 +278,7 @@ By default, the SDK does not send:
 - The arguments of the calls and the public properties of an exception.
 - Request headers that are not in this list: `Accept`, `Accept-Language`, `Content-Type`, `Content-Length`, `Host`, `Origin`, `Referer`, `User-Agent` and `X-Request-Id`.
 
-The scrubber replaces passwords, tokens, API keys and card numbers with `[Filtered]`, in keys and in text. An email address stays. To hide the email addresses, turn on **Hide email addresses** on the settings page of the project, or remove them in `before_send`.
+The scrubber replaces passwords, tokens, API keys, card numbers and email addresses with `[Filtered]`, in keys and in text. In the user of the event, an email address stays.
 
 - The scrubber cannot find each secret. It does not find a short token in a URL path, or an argument with no name in a command line. It also keeps the value of a key such as `card` or `salt`. Remove these values in `before_send`, or add the key to `scrub_fields`.
 - `scrub_allow` applies everywhere, also in the query and the body of a request. Never give it the name of a credential, for example `code`.

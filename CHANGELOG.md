@@ -7,16 +7,19 @@ All notable changes to `mothtrap/mothtrap-php` (formerly `rustybar/rustybar-php`
 ### Security
 
 - The secret in the webhook URL of Slack, Discord, Telegram, Zapier, Make or Microsoft Teams could go out in a message or in a URL. It is now `[Filtered]`. This also applies to `sig`, `key` and `token` in the URL of a Microsoft Teams workflow or of Google Chat, when JSON text has `\u0026` in place of `&`.
-- The scrubber finds more secrets in a text: GitLab tokens, the token of a Telegram bot, `Key (token)=(x)` in the message of a database, a short value in a header such as `X-Api-Key: x`, and all the cookies of a `Cookie` header.
+- The scrubber finds more secrets in a text: GitLab tokens, the token of a Telegram bot, `Key (token)=(x)` in the message of a database, a short value in a header such as `X-Api-Key: k1`, and all the cookies of a `Cookie` header.
 
 ### Changed
 
-- **Look at this change before you update: an email address now stays in each part of the event.** Before, the SDK replaced it with `[Filtered]` everywhere but in the user. To hide the email addresses, turn on **Hide email addresses** on the settings page of the project, or remove them in `before_send`.
-- The scrubber now has the same rules as the Mothtrap server. The tests run the cases of the server.
-- More data that is no secret stays: `true`, `null` and empty values, `token_type: "bearer"`, `max_tokens: 4096`, `session_driver: "redis"`, `code` and `key` in the data that your app writes, the other fields of an object such as `session`, and phone numbers.
+- The scrubber now has the rules of the Mothtrap server. The tests run the cases of the server. The rules of version 0.9.0 that find more secrets stay.
+- More data that is no secret stays: `true`, `null` and empty values, `token_type: "bearer"`, `max_tokens: 4096`, `session_driver: "redis"`, `code` and `key` in the data that your app writes when the value is no random text.
+- An object with the name `auth` or `session` keeps its fields. Only its sensitive fields become `[Filtered]`. Before, the full object became `[Filtered]`.
+- **An event with very much text now has a limit.** The rules read about 200,000 characters of an event, 50,000 more of its request, and 12,000 of the long texts in a new breadcrumb. A text that does not fit becomes `[Truncated]`. Before, an event with many long texts could use some seconds of a request.
+- If a rule fails, the text becomes `[Filtered]`, and the event still goes out.
+- An email address in a text still becomes `[Filtered]`. In the user, it still stays.
 - A value in quotes keeps its quotes, for example `--token='[Filtered]'`.
-- The login in the user has the rules of the other data. `admin:x@proxy` and `x@github.com/acme` stay, because a host with no dot and an email address are not a login.
-- A source line keeps its code, for example `$token = $this->token();`. The scrubber filters a text after a name such as `password`, the known tokens and the login in a URL.
+- The user name in the login of a URL stays: `https://ana:[Filtered]@host`. If a token is in the place of the user, for example in `https://TOKEN:x-oauth-basic@github.com`, it becomes `[Filtered]`.
+- A source line keeps its code, for example `$token = $this->token();`. The scrubber filters `password=x`, a text in quotes after a name such as `password`, the known tokens and the login in a URL.
 
 ### Removed
 

@@ -26,6 +26,7 @@ final class ServerRulesTest extends TestCase
         'session data as an object and as a text' => 'PHP has no difference between a list and an object with the keys "0" and "1". So the full value of "auth" is filtered.',
         'a secret name at each depth' => 'The SDK keeps 3 levels of the extra data. The other levels become [Truncated].',
         'JSON text: a name that tells about a secret and holds none' => 'The SDK cuts a text of the extra data at 1024 characters.',
+        'the number of a phone stays' => 'Version 0.9.0 filtered each number with 13 to 19 digits and a correct check digit.',
         'the value of a very long secret name is a secret' => 'The SDK cuts a key at 200 characters.',
     ];
 
@@ -91,22 +92,48 @@ final class ServerRulesTest extends TestCase
     }
 
     /**
+     * The server lets an email address stay in each text. The SDK filters it, as
+     * version 0.9.0 did, because apps tell their users so. In the user, the
+     * address stays, and also in a name that the app gives. In a key, only a body of
+     * a request loses it.
+     */
+    private static function withoutEmails(mixed $value, string $place): mixed
+    {
+        if (in_array($place, ['user.data', 'logger', 'server_name', 'exception.type', 'breadcrumb.category'], true) || ! (is_string($value) || is_array($value))) {
+            return $value;
+        }
+        if (is_string($value)) {
+            return preg_replace('~(?<![\w.%+\-])[\w.%+\-]+(?:@|%40)[a-z0-9\-]+(?:\.[a-z0-9\-]+)*\.[a-z]{2,}~i', Scrubber::FILTERED, $value);
+        }
+        $result = [];
+        foreach ($value as $key => $item) {
+            $result[$place === 'request.data' && is_string($key) ? self::withoutEmails($key, $place) : $key] = self::withoutEmails($item, $place);
+        }
+
+        return $result;
+    }
+
+    /**
      * @param  array{name: string, place: string, input: mixed, expected: mixed, route?: string}  $case
      */
     #[DataProvider('cases')]
     public function test_a_case_has_the_result_of_the_server(array $case): void
     {
+        $expected = self::withoutEmails($case['expected'], $case['place']);
         // An array of PHP has no empty object, so "{}" is "[]" here.
         $actual = self::throughTheClient($case['place'], $case['input'], $case['route'] ?? null);
         if (! isset(self::DIFFERENCES[$case['name']]) || $case['place'] !== 'extra') {
-            self::assertSame($case['expected'], $actual);
+            self::assertSame($expected, $actual);
 
             return;
         }
-        self::assertNotSame($case['expected'], $actual, 'The case has no difference now. Remove it from the list.');
-        $expected = $case['expected'];
-        if (is_array($expected) && isset($expected['auth'])) {
+        self::assertNotSame($expected, $actual, 'The case has no difference now. Remove it from the list.');
+        self::assertIsArray($expected);
+        if (isset($expected['auth'])) {
             $expected['auth'] = Scrubber::FILTERED;
+        }
+        if (isset($expected['imei'])) {
+            $expected = array_fill_keys(array_keys($expected), Scrubber::FILTERED);
         }
         // The rules alone, with no limit of the SDK.
         self::assertSame($expected, (new Scrubber())->scrubDeep($case['input']));
@@ -154,6 +181,7 @@ final class ServerRulesTest extends TestCase
 
         self::assertSame([
             '{"password":["The password field is required."]}' => '{"password":"[Filtered]"}',
+            'E11000 duplicate key error collection: app.users index: email_1 dup key: { email: "a@b.co" }' => 'E11000 duplicate key error collection: app.users index: email_1 dup key: { email: "[Filtered]" }',
             'E11000 duplicate key error collection: app.sessions index: token_1 dup key: { token: "abc" }' => 'E11000 duplicate key error collection: app.sessions index: token_1 dup key: { token: "[Filtered]" }',
             'Key (session_id)=(5) is not present in table "sessions".' => 'Key (session_id)=([Filtered]) is not present in table "sessions".',
             'https://a.test/login?next=/x&code=5' => 'https://a.test/login?next=/x&code=[Filtered]',
@@ -196,26 +224,28 @@ final class ServerRulesTest extends TestCase
     {
         // The server filters it at each depth, but not at the first level of a context.
         self::assertSame(
-            ['oauth' => ['grant_type' => 'authorization_code', 'code' => '[Filtered]']],
-            (new Scrubber())->scrubContexts(['oauth' => ['grant_type' => 'authorization_code', 'code' => 'abc123']]),
+            ['login' => ['grant_type' => 'authorization_code', 'code' => '[Filtered]']],
+            (new Scrubber())->scrubContexts(['login' => ['grant_type' => 'authorization_code', 'code' => 'abc123']]),
         );
     }
 
     /**
      * The server has no rule for source lines. In code, a name such as "token"
-     * is most times before an expression, so only a value in quotes is a secret.
+     * is most times before an expression, so only a text is a secret.
      *
      * @return iterable<array{string, string}>
      */
     public static function sourceLines(): iterable
     {
         foreach ([
-            '$token = $this->getTokenForRequest();', "protected \$signature = 'config:clear';", 'public function login(array $credentials = []): void', "'session' => ['driver' => 'redis'],",
+            '$token = $this->getTokenForRequest();', 'public function login(array $credentials = []): void', "'session' => ['driver' => 'redis'],",
             '$password = env(\'DB_PASSWORD\');', "trim(\$token, '=') => new InputOption(trim(\$token, '='), null)", "'auth' => \$this->token() . ':' . \$signature,", '"token=$token&password={$this->password}"',
             'if ($code === 5 && $key !== null) {', "\$this->option('--token') ?? \$default", 'return ["password" => $request->password];',
         ] as $line) {
             yield [$line, $line];
         }
+        // The name "signature" tells about a secret, as in version 0.9.0.
+        yield ["protected \$signature = 'config:clear';", "protected \$signature = '[Filtered]';"];
         yield ["\$password = 'hunter2';", "\$password = '[Filtered]';"];
         yield ["'password' => 'hunter2',", "'password' => '[Filtered]',"];
         yield ["new Redis('redis://app:hunter2@cache.internal:6379');", "new Redis('redis://app:[Filtered]@cache.internal:6379');"];

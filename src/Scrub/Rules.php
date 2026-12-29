@@ -7,6 +7,7 @@ namespace Mothtrap\Scrub;
 use ArrayObject;
 use Mothtrap\Scrubber;
 use stdClass;
+use Throwable;
 
 /**
  * The rules of the app for one place of an event. A place is the data that the
@@ -27,6 +28,9 @@ final class Rules
 
     /** The headers that hold a URL. */
     private const URL_HEADERS = ['referer', 'origin'];
+
+    /** No known form of a secret is shorter. */
+    private const SHORTEST_SECRET = 8;
 
     private const MAX_CACHED_KEYS = 1000;
 
@@ -84,11 +88,13 @@ final class Rules
         return $rules;
     }
 
-    /** The rules for a line of source code: a value in quotes is a secret only after a name such as "password". */
+    /** The rules for a line of source code. There, the value of a key is most times code. Only a text is a secret. */
     public function ofSource(): self
     {
         $rules = clone $this;
         $rules->isSource = true;
+        // In a query in a source line, "code" is a code of one use.
+        $rules->isInput = true;
 
         return $rules;
     }
@@ -155,7 +161,11 @@ final class Rules
     {
         $rule = $this->rule($key, '');
 
-        return $rule === Secret::Unclear ? (new Facts($key, ''))->isSecretText($value) : $rule !== Secret::No;
+        return match ($rule) {
+            Secret::Unclear => (new Facts($key, ''))->isSecretText($value),
+            Secret::Random => Facts::isRandom($value),
+            default => $rule !== Secret::No,
+        };
     }
 
     /** True when the key has a word of the app. Such a key has no value that stays. */
@@ -190,6 +200,9 @@ final class Rules
      */
     public function deep(mixed $value, string $parent = ''): mixed
     {
+        if (is_int($value) && $this->ofUser) {
+            return Cards::filter((string) $value) === (string) $value ? $value : Scrubber::FILTERED;
+        }
         if (is_string($value)) {
             return $this->text($value, $parent);
         }
@@ -233,21 +246,27 @@ final class Rules
      */
     public function entry(string $key, mixed $value, string $parent = '', bool $hasState = false): mixed
     {
+        Budget::take(strlen($key));
+        if (Budget::isOver()) {
+            return self::isPlain($value) ? $value : Budget::TRUNCATED;
+        }
         $rule = $this->rule($key, $parent);
         if ($rule === Secret::Unclear) {
             $rule = (new Facts($key, $parent, $hasState))->holdsSecret($value) ? Secret::Yes : Secret::No;
+        } elseif ($rule === Secret::Random) {
+            $rule = Facts::isRandom($value) ? Secret::Yes : Secret::No;
         }
         $isObject = $value instanceof stdClass || (is_array($value) && ! array_is_list($value));
         if ($rule !== Secret::No && ($rule !== Secret::NotObject || ! $isObject)) {
             return self::isPlain($value) && ! $this->hasProjectWord($key) ? $value : Scrubber::FILTERED;
         }
         if (! is_string($value) && ! is_array($value) && ! $isObject) {
-            return $value;
+            return $this->deep($value);
         }
         // A list in PHP can be an object with the keys "0", "1" and more. A long
         // name goes to no item.
         $name = match (true) {
-            $key === '' || ctype_digit($key) => $parent,
+            $key === '' || Ascii::isDigits($key) => $parent,
             strlen($key) > Keys::MAX_PARENT => '',
             default => $key,
         };
@@ -262,16 +281,43 @@ final class Rules
             || ($value instanceof stdClass && (array) $value === []);
     }
 
+    /** The fields of a context after the rules. A context is always an object. */
+    public function context(string $name, mixed $value): mixed
+    {
+        if (! is_array($value)) {
+            return $this->entry($name, $value);
+        }
+        if ($this->entry($name, $value) !== Scrubber::FILTERED) {
+            $clean = $this->under($name)->deep($value, $name);
+            if ($this->rule($name, '') !== Secret::Random || ! is_array($clean)) {
+                return $clean;
+            }
+
+            return array_map(static fn(mixed $item): mixed => Facts::isRandom($item) ? Scrubber::FILTERED : $item, $clean);
+        }
+
+        return array_map(fn(mixed $item): mixed => self::isPlain($item) && ! $this->hasProjectWord($name) ? $item : Scrubber::FILTERED, $value);
+    }
+
     /** Applies the text rules to one text. */
     public function text(string $text, string $parent = ''): string
     {
         if ($text === '') {
             return $text;
         }
+        if (Budget::isOver()) {
+            return Budget::TRUNCATED;
+        }
         $isQuery = ! $this->isInput && $parent !== '' && str_contains($text, '=') && Keys::isRequest($parent) && self::isPairs($text)
             && (Keys::isInput($parent) || $this->hasSecretCode($text, $parent));
-
-        return Text::values($text, $parent, $isQuery ? $this->ofInput() : $this);
+        // A cut puts "..." after the end of JSON text.
+        $end = $text[0] === '"' && str_ends_with($text, '...') ? '...' : '';
+        try {
+            return Budget::read($text, fn(): string => Text::values(substr($text, 0, strlen($text) - strlen($end)), $parent, $isQuery ? $this->ofInput() : $this) . $end);
+        } catch (Throwable) {
+            // The event must go out, and a text that no rule read must not.
+            return Scrubber::FILTERED;
+        }
     }
 
     /** True when a "code" in the pairs of a query is a code of one use. */
@@ -314,8 +360,9 @@ final class Rules
 
                 continue;
             }
-            $value = $this->entry((string) $name, $value);
-            $headers[$name] = is_string($value) && in_array($lower, self::URL_HEADERS, true) ? $this->url($value) : $value;
+            $hasUrl = in_array($lower, self::URL_HEADERS, true);
+            $value = $this->entry((string) $name, $hasUrl ? $this->urlFirst($value) : $value);
+            $headers[$name] = is_string($value) && $hasUrl ? $this->readUrl($value) : $value;
         }
 
         return $headers;
@@ -327,13 +374,16 @@ final class Rules
      */
     public function crumb(mixed $data): mixed
     {
+        $input = $this->ofInput();
+        if (is_array($data) && isset($data['url'])) {
+            $data['url'] = $input->urlFirst($data['url']);
+        }
         $data = $this->deep($data);
         if (! is_array($data)) {
             return $data;
         }
-        $input = $this->ofInput();
         if (is_string($data['url'] ?? null)) {
-            $data['url'] = $input->url($data['url']);
+            $data['url'] = $input->readUrl($data['url']);
         }
         if (is_string($data['http.query'] ?? null)) {
             $query = $data['http.query'];
@@ -345,7 +395,8 @@ final class Rules
 
     /**
      * Scrubs a body that is a text. JSON text gets the key rules on its keys, also
-     * when it is cut. A form body and k=v pairs get the rules of query().
+     * when it is cut. A form body and k=v pairs get the rules of query(), and a
+     * body that is one URL gets the rules of url().
      */
     public function body(string $body, bool $isForm): string
     {
@@ -361,7 +412,21 @@ final class Rules
             return str_contains($json, 'PRIVATE KEY') ? Text::privateKeys($json) : $json;
         }
 
+        if (preg_match('~^\s*+[a-z][a-z0-9+.\-]*+://\S++\s*+$~iD', $body) === 1) {
+            // The password can have "?" or "#", and only the rules for a text know its end.
+            return $this->url($this->text($body));
+        }
+
         return $isForm || self::isPairs($body) ? $this->query($body) : $this->text($body);
+    }
+
+    /**
+     * Applies the rules to a query or a body that PHP read. A client can send JSON
+     * text or a token with the content type of a form. PHP then reads it as a key.
+     */
+    public function fieldsOfBody(mixed $value): mixed
+    {
+        return $this->keysAndNumbers($this->deep($value), '');
     }
 
     /**
@@ -373,7 +438,7 @@ final class Rules
         if (is_int($value) || is_float($value)) {
             $number = (string) Json::encode($value);
 
-            return Cards::filter($number, Keys::isPhoneId($parent)) === $number ? $value : Scrubber::FILTERED;
+            return Cards::filterAll($number) === $number ? $value : Scrubber::FILTERED;
         }
         if (self::isList($value)) {
             foreach ($value as $index => $item) {
@@ -403,7 +468,21 @@ final class Rules
             $fields[$unique] = $this->keysAndNumbers($item, (string) $key);
         }
 
-        return (object) $fields;
+        return is_array($value) ? $fields : (object) $fields;
+    }
+
+    /**
+     * Applies the rules for a URL before the rules for a text. A rule for a text
+     * can filter one part of a parameter, and then the parameter has no full secret.
+     */
+    private function urlFirst(mixed $value): mixed
+    {
+        return is_string($value) && preg_match('~^[a-z][a-z0-9+.\-]*+://~i', $value) === 1 ? $this->readUrl($value) : $value;
+    }
+
+    private function readUrl(string $url): string
+    {
+        return Budget::read($url, fn(): string => $this->url($url));
     }
 
     /**
@@ -459,15 +538,23 @@ final class Rules
         foreach ($path as $index => $part) {
             $path[$index] = Text::isTokenLike($part) && ($kinds[$index] ?? null) !== Route::USUAL ? Scrubber::FILTERED : $this->text($part);
         }
+        $rest = implode('/', $path);
+        if (preg_match('~%(?:2F|3A)~i', $rest) === 1) {
+            // A URL with a login can be in more than one part.
+            $decoded = urldecode($rest);
+            $rest = $this->text($decoded) === $decoded ? $rest : '/' . Scrubber::FILTERED;
+        }
 
-        return substr($url, 0, $host) . implode('/', $path);
+        return substr($url, 0, $host) . $rest;
     }
 
     /** Applies the key rules to the names and the text rules to the values of k=v pairs joined by "&". */
     public function query(string $query): string
     {
-        // This rule needs the full text, because "&amp;" also divides the parameters.
+        // These rules need the full text, because "&amp;" also divides the
+        // parameters, and a private key has "=" at its end.
         $query = Webhooks::filter($query) ?? Scrubber::NOT_SCRUBBED;
+        $query = str_contains($query, 'PRIVATE KEY') ? Text::privateKeys($query) : $query;
         $pairs = explode('&', $this->longPassword($query, 0));
         foreach ($pairs as $index => $pair) {
             [$key, $value] = explode('=', $pair, 2) + [1 => ''];
@@ -478,16 +565,39 @@ final class Rules
                 continue;
             }
             $name = urldecode($key);
+            if (strlen($name) >= self::SHORTEST_SECRET && $this->text($name) !== $name) {
+                // The key can be a token, or a URL with a login.
+                $text = $this->text($key);
+                $key = $text !== $key ? $text : Scrubber::FILTERED;
+                $pairs[$index] = $key . '=' . $value;
+            }
             $stays = Fields::isPlainText($value) && ! $this->hasProjectWord($name);
             if (! $stays && $this->isSecretPair($name, $value)) {
                 $pairs[$index] = $key . '=' . Scrubber::FILTERED;
             } elseif ($value !== '') {
                 $text = $this->text($value);
-                $pairs[$index] = $key . '=' . ($text === $value && $this->isEncodedSecret($value) ? Scrubber::FILTERED : $text);
+                $isSecret = Text::emails($value) !== $value || $this->hasEscapedSecret($value) || $this->isEncodedSecret($text);
+                $pairs[$index] = $key . '=' . ($isSecret ? Scrubber::FILTERED : $text);
             }
         }
 
         return implode('&', $pairs);
+    }
+
+    /** True for a secret name before "=" and a backslash. The end of its value is not clear. */
+    private function hasEscapedSecret(string $value): bool
+    {
+        if (! str_contains($value, '\\') && ! str_contains($value, '%5')) {
+            return false;
+        }
+        $names = preg_match_all('~([A-Za-z0-9_.\-\[\]]{1,64})=\\\\~', urldecode($value), $found);
+        foreach ($found[1] as $name) {
+            if ($this->isSecretPair($name, '\\')) {
+                return true;
+            }
+        }
+
+        return $names === false;
     }
 
     /** True when an encoded value has a secret, for example "Bearer%20abc.def-123456". */

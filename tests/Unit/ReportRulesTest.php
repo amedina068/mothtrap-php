@@ -291,7 +291,7 @@ final class ReportRulesTest extends TestCase
         yield 'a bad url' => [['transport' => null, 'url' => 'http://errors.example.com', 'key' => 'mts_0123456789abcdef0123456789abcdef'], $message, 'the option url is not valid'];
         yield 'a bad key' => [['transport' => null, 'url' => 'https://errors.example.com', 'key' => "mts_ab cd"], $message, 'the option key is not valid'];
         yield 'before_send that throws' => [['before_send' => static fn(): never => throw new LogicException('x')], $message, 'before_send threw an exception'];
-        yield 'the size' => [[], static fn(Client $client): ?string => $client->captureEvent(['message' => ['formatted' => str_repeat('secret ', 200_000)]]), 'larger than 1 MiB'];
+        yield 'the size' => [['scrub' => false], static fn(Client $client): ?string => $client->captureEvent(['message' => ['formatted' => 'x'], 'modules' => array_fill_keys(range(1, 2000), str_repeat('secret ', 150))]), 'larger than 1 MiB'];
         yield 'a processor that changes the transaction' => [['ignore_transactions' => ['late']], static function (Client $client) use ($message): void {
             $client->addEventProcessor(static fn(array $event): array => ['transaction' => 'late'] + $event);
             $message($client);

@@ -348,7 +348,7 @@ final class ScrubberTest extends TestCase
         $scrubber = new Scrubber();
 
         self::assertSame('https://h.test/search?q=[Filtered]', $scrubber->scrubUrl('https://h.test/search?q=password%3D%5C%22hunter2'));
-        self::assertSame('log=login+password=\"[Filtered]&b=1', $scrubber->scrubBody('log=login+password=\"hunter2&b=1'));
+        self::assertSame('log=[Filtered]&b=1', $scrubber->scrubBody('log=login+password=\"hunter2&b=1'));
     }
 
     public function test_the_text_around_a_secret_in_a_value_stays(): void
@@ -551,7 +551,7 @@ final class ScrubberTest extends TestCase
      */
     public static function texts(): iterable
     {
-        yield 'email' => ["Duplicate entry 'bob@example.com' for key", "Duplicate entry 'bob@example.com' for key"];
+        yield 'email' => ["Duplicate entry 'bob@example.com' for key", "Duplicate entry '[Filtered]' for key"];
         yield 'bearer token' => ['sent Authorization: Bearer abc.DEF-123_xyz', 'sent Authorization: Bearer [Filtered]'];
         yield 'bearer prose' => ['Bearer authentication failed', 'Bearer authentication failed'];
         yield 'jwt' => ['token eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl end', 'token [Filtered] end'];
@@ -587,7 +587,7 @@ final class ScrubberTest extends TestCase
         yield 'php array' => ["['user' => 'ana', 'password' => 'hunter2']", "['user' => 'ana', 'password' => '[Filtered]']"];
         yield 'php array that starts as a rule' => ["['password' => 'required1']", "['password' => '[Filtered]']"];
         yield 'xml element' => ['<user>ana</user><ns:password type="t">hunter2</ns:password>', '<user>ana</user><ns:password type="t">[Filtered]</ns:password>'];
-        yield 'email in a query' => ['GET /me?to=ana%40example.com&page=2 failed', 'GET /me?to=ana%40example.com&page=2 failed'];
+        yield 'email in a query' => ['GET /me?to=ana%40example.com&page=2 failed', 'GET /me?to=[Filtered]&page=2 failed'];
         yield 'plain text' => ['Order 42 failed at step 3: timeout', 'Order 42 failed at step 3: timeout'];
     }
 
@@ -649,7 +649,7 @@ final class ScrubberTest extends TestCase
         $scrubber = new Scrubber();
 
         self::assertSame(
-            'https://app.test/reset/[Filtered]?email=bob%40example.com&page=2',
+            'https://app.test/reset/[Filtered]?email=[Filtered]&page=2',
             $scrubber->scrubUrl('https://app.test/reset/' . str_repeat('ab12', 16) . '?email=bob%40example.com&page=2'),
         );
         self::assertSame(
@@ -675,7 +675,7 @@ final class ScrubberTest extends TestCase
 
     public function test_a_body_of_pairs_is_scrubbed_as_a_query(): void
     {
-        self::assertSame('email=a%40b.co&password=[Filtered]', (new Scrubber())->scrubBody('email=a%40b.co&password=x'));
+        self::assertSame('email=[Filtered]&password=[Filtered]', (new Scrubber())->scrubBody('email=a%40b.co&password=x'));
     }
 
     public function test_a_text_that_pcre_cannot_read_becomes_a_marker(): void

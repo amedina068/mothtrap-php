@@ -179,7 +179,7 @@ final class Keys
         $parent = strlen($parent) > self::MAX_PARENT ? '' : $parent;
         $holder = $parent === '' ? null : self::holder($parent);
         if ($holder !== null) {
-            if (ctype_digit($key)) {
+            if (Ascii::isDigits($key)) {
                 // "auth": {"0": "ana", "1": "hunter2"} is a list in PHP.
                 return Secret::Yes;
             }
@@ -215,7 +215,7 @@ final class Keys
             $isInput => Secret::Common,
             self::isCode($key) && self::isRequest($parent) => Secret::Unclear,
             self::isInput($parent) => Secret::Common,
-            default => Secret::No,
+            default => Secret::Random,
         };
     }
 
@@ -287,7 +287,7 @@ final class Keys
     /** The part of a key with no symbol around it: "$pin" in PHP is "pin". */
     public static function onlyWord(string $part): string
     {
-        if (ctype_alnum($part) || $part === '') {
+        if (Ascii::isAlnum($part) || $part === '') {
             return $part;
         }
 
@@ -297,7 +297,7 @@ final class Keys
     /** The key with no symbol at its end. */
     public static function withoutEnd(string $key): string
     {
-        if ($key === '' || ctype_alnum($key[-1])) {
+        if ($key === '' || Ascii::isAlnum($key[-1])) {
             return $key;
         }
 

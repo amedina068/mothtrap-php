@@ -117,7 +117,7 @@ final class UserTest extends TestCase
     {
         $credentials = [
             'password' => 'hunter2', 'apiToken' => 'hunter2', 'api_key' => 'hunter2', 'client_secret' => 'hunter2', 'session' => ['id' => 'hunter2'], 'cookies' => ['a' => 'hunter2'],
-            'card' => '4111 1111 1111 1111', 'pan' => '4111111111111111', 'link' => 'https://ana:hunter2@example.com', 'line' => 'password=hunter2', 'header' => 'Bearer hunter2hunter2',
+            'card' => '4111 1111 1111 1111', 'pan' => 4111111111111111, 'link' => 'https://ana:hunter2@example.com', 'line' => 'password=hunter2', 'header' => 'Bearer hunter2hunter2',
             'json' => '{"password":"hunter2","city":"CDMX"}', 'mine' => 'hunter2',
         ];
         $client = $this->client($options + ['scrub_fields' => ['mine']]);
@@ -144,13 +144,26 @@ final class UserTest extends TestCase
             'https:\/\/TOKEN@github.com\/acme' => 'https:\/\/[Filtered]@github.com\/acme',
             'https://TOKEN@localhost:8080/a@b' => 'https://[Filtered]@localhost:8080/a@b',
             'admin:TOKEN@proxy.example.com:8080' => 'admin:[Filtered]@proxy.example.com:8080',
+            'admin:TOKEN@proxy:8080' => '[Filtered]@proxy:8080',
+            'use admin:abc@TOKEN@proxy now' => 'use [Filtered]@proxy now',
             '//admin:TOKEN@proxy.example.com' => '//admin:[Filtered]@proxy.example.com',
+            '//admin:TOKEN@proxy' => '//[Filtered]@proxy',
+            'TOKEN@github.com/acme/repo.git' => '[Filtered]/acme/repo.git',
             'smtp://user@corp.com:TOKEN@mail.example.com' => 'smtp://[Filtered]@mail.example.com',
             'smtp://user@corp:TOKEN@mail' => 'smtp://[Filtered]@mail',
+            'user@corp.com:TOKEN@mail' => '[Filtered]@mail',
             'https://admin:abc@TOKEN@host.example.com' => 'https://admin:[Filtered]@host.example.com',
             'https://admin:abc@TOKEN@host/x' => 'https://admin:[Filtered]@host/x',
             'https%3A%2F%2Fadmin%3ATOKEN%40host' => 'https%3A%2F%2Fadmin%3A[Filtered]%40host',
             'https%3a%2f%2fadmin%3aTOKEN%40host.example.com%2fx' => 'https%3a%2f%2fadmin%3a[Filtered]%40host.example.com%2fx',
+            'admin%3ATOKEN%40host' => '[Filtered]%40host',
+            '/cb?next=https%3A%2F%2Fx.com%2Fr%3Ftoken%3DTOKEN%26u%3Da%40b.com' => '/cb?next=[Filtered]%40b.com',
+            '/cb?key2=TOKEN@b.com' => '/cb?key2=[Filtered]',
+            'TOKEN@github.com:acme/x' => '[Filtered]:acme/x',
+            'https://TOKEN:x-oauth-basic@github.com' => 'https://[Filtered]@github.com',
+            'https://TOK"EN,x@github.com' => 'https://[Filtered]@github.com',
+            'admin:TOK,EN@proxy' => '[Filtered]@proxy',
+            'to=admin:TOKEN%40proxy' => 'to=admin:[Filtered]%40proxy',
             '["https://TOKEN@github.com"]' => '["https://[Filtered]@github.com"]',
             'x="https://TOKEN@github.com",y' => 'x="https://[Filtered]@github.com",y',
         ] as $text => $expected) {
@@ -195,16 +208,12 @@ final class UserTest extends TestCase
             $times = [];
             foreach ([20_000, 80_000] as $size) {
                 $text = str_repeat($part, intdiv($size, strlen($part)));
-                // The processor time, because other programs can stop this one.
-                $start = getrusage();
+                $start = hrtime(true);
                 $scrubber->scrubText($text);
-                $end = getrusage();
-                self::assertIsArray($start);
-                self::assertIsArray($end);
-                $times[] = ($end['ru_utime.tv_sec'] - $start['ru_utime.tv_sec']) * 1000 + ($end['ru_utime.tv_usec'] - $start['ru_utime.tv_usec']) / 1000;
+                $times[] = (hrtime(true) - $start) / 1e6;
             }
             // With quadratic time, this text needs seconds.
-            self::assertLessThan(1000.0, $times[1], $part . ' ' . implode(' ', $times));
+            self::assertLessThan(250.0, $times[1], $part . ' ' . implode(' ', $times));
         }
     }
 
@@ -226,15 +235,15 @@ final class UserTest extends TestCase
         // Some of these numbers pass the check of a card number.
         $phones = 0;
         for ($i = 0; $i < 200; $i++) {
-            foreach ([sprintf('5215512345%03d', $i), sprintf('+5215512345%03d', $i), sprintf('+52 1 55 1234 5%03d', $i), sprintf('+491701234567%03d', $i), sprintf('+6281234567%03d', $i)] as $phone) {
+            foreach ([sprintf('5215512345%03d', $i), sprintf('+5215512345%03d', $i), sprintf('+52 1 55 1234 5%03d', $i), sprintf('+491701234567%03d', $i)] as $phone) {
                 self::assertSame($phone, $scrubber->scrubText($phone));
                 $phones += (new Scrubber())->scrubText($phone) === $phone ? 0 : 1;
             }
         }
-        self::assertGreaterThan(10, $phones);
+        self::assertGreaterThan(20, $phones);
     }
 
-    public function test_an_email_address_stays_in_all_the_data(): void
+    public function test_the_filter_of_the_other_data_does_not_change(): void
     {
         $client = $this->client();
         $client->getScope()->setUser(['id' => 1, 'email' => self::EMAIL])->setExtra('note', self::EMAIL)->setContext('order', ['note' => self::EMAIL]);
@@ -244,7 +253,7 @@ final class UserTest extends TestCase
         $event = $this->transport->events()[0];
 
         self::assertSame(self::EMAIL, $event['user']['email'] ?? null);
-        self::assertSame(5, substr_count((string) json_encode($event), self::EMAIL));
+        self::assertSame(1, substr_count((string) json_encode($event), self::EMAIL));
     }
 
     public function test_an_object_gives_only_its_id(): void

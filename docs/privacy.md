@@ -38,7 +38,7 @@ With `send_exception_properties`, it also has the text, the numbers and the bool
 
 ## Keys that the scrubber filters
 
-The SDK and the Mothtrap server have the same rules. The tests of the SDK run the cases of the server.
+The SDK has the rules of the Mothtrap server. The tests of the SDK run the cases of the server. The SDK also keeps the rules that version 0.9.0 had, so it can filter more than the server.
 
 The value of a sensitive key becomes `[Filtered]`. Upper case, `-`, `_` and camel case make no difference, for example `dbPass`.
 
@@ -56,8 +56,10 @@ These values stay:
 - The value of `author` and its forms, for example `author_id`. The values of `boarding_pass`, `status_code`, `cache_key`, `className`, `goodsName`, `possession`, `secretary` and `secretaria`.
 - The value of a key that tells about a secret, when the value looks like no secret. Examples are `token_type: "bearer"`, `max_tokens: 4096`, `session_driver: "redis"` and `password_updated_at: "2026-12-24"`. If the value looks like a token, it becomes `[Filtered]`.
 - In an object such as `session` or `auth`, the fields that are not sensitive.
-- `code` and `key` in the data that your app writes, for example in `extra`. In the query, the body and the headers of a request they become `[Filtered]`, but not after names such as `country`, `currency`, `error` or `sort`. In the data of an OAuth request, for example next to `grant_type`, `code` also becomes `[Filtered]`.
+- `code` and `key` in the data that your app writes, for example in `extra`. In the query, the body and the headers of a request they become `[Filtered]`, but not after names such as `country`, `currency`, `error` or `sort`. A random text of 16 or more characters and a hash of 32 or more characters also become `[Filtered]`. In the data of an OAuth request, for example next to `grant_type`, `code` also becomes `[Filtered]`.
 - The value of `card` and `salt`. The rule for card numbers applies to these values.
+
+If the name of a context is a sensitive key, for example `password`, each field of the context becomes `[Filtered]`.
 
 `scrub_fields` adds words. `scrub_allow` keeps the exact name of a key, and `scrub_fields` wins over it. The rules for the values still apply to an allowed key. The settings of the project on the server can filter more.
 
@@ -65,9 +67,10 @@ These values stay:
 
 These rules apply to each text of the event: messages, tags, the transaction, the request, `extra`, the contexts, the breadcrumbs and `user.data`.
 
-- Card numbers with the first digits and the length of a card brand.
+- Card numbers: 13 to 19 digits with a correct check digit. In the user, the number must also have the first digits and the length of a card brand.
+- Email addresses. In the user, an email address stays.
 - `Bearer` tokens, `Basic` credentials, JSON Web Tokens, Mothtrap keys, and bcrypt and Argon2 hashes.
-- The login in a URL. In `scheme://user:password@host` the user stays. In `https://login@host` the full login becomes `[Filtered]`. The password in `user:password@db.example.com` becomes `[Filtered]` too.
+- The login in a URL. In `scheme://user:password@host` the user stays. In `https://login@host` the full login becomes `[Filtered]`. If a token is in the place of the user, for example in `https://TOKEN:x-oauth-basic@github.com`, it also becomes `[Filtered]`. The password in `user:password@db.example.com` becomes `[Filtered]` too.
 - AWS access key ids, Stripe keys and webhook secrets, GitHub and GitLab tokens, and Slack tokens.
 - The secret in a webhook URL of Slack, Discord, Telegram, Zapier, Make, Microsoft Teams or Google Chat. This also applies in JSON text and when the URL is percent-encoded.
 - OpenAI, Anthropic and Google keys, the `base64:` key of Laravel, and private keys in PEM form.
@@ -76,22 +79,29 @@ These rules apply to each text of the event: messages, tags, the transaction, th
 - The value of a placeholder with a sensitive name, for example `{password}`.
 - The sensitive keys of a text that is JSON, also when the JSON is cut or is in a JSON string.
 
-A source line keeps its code. The SDK filters the known tokens, the login in a URL and a text after a name such as `password`, for example `$password = 'x'` and `connect('password=x')`.
+A source line keeps its code. The SDK filters the known tokens, the login in a URL, `name=value` with no space around the `=`, and a text in quotes after a name such as `password`, for example `$password = 'x'` and `connect('password=x')`.
 
-If PCRE stops at one of its limits, the whole text becomes `[Filtered: the SDK could not scrub this text]`.
+If PCRE stops at one of its limits, the whole text becomes `[Filtered: the SDK could not scrub this text]`. If a rule fails in another way, the text becomes `[Filtered]`. The event still goes out.
 
-## Email addresses
+## The limit for one event
 
-An email address stays in each part of the event. To hide the email addresses, do one of these steps:
+Your app waits while the rules read an event, so the rules read a limited number of characters:
 
-- Turn on **Hide email addresses** on the settings page of the project. The SDK still sends the addresses, and the server does not store them.
-- Remove the addresses in `before_send`. Then they do not leave your app.
+| Part | Limit |
+|---|---|
+| The data that your app gives | 200,000 characters |
+| The data of the request | 50,000 characters more |
+| The long texts of a new breadcrumb | 12,000 characters |
+
+Some characters need more work, so each one counts more than one time: `@`, `:`, `=` and long groups of digits. A text that does not fit becomes `[Truncated]`. The message, the exceptions and the tags come first, and the breadcrumbs come last. The request has its own limit, so a client cannot use the limit of your app.
+
+A usual event is far below the limits. The rules also stop after 0.5 seconds of processor time.
 
 ## What the scrubber does not find
 
 - A secret with no known form, for example `the password is x`.
-- A login with no scheme before a host with no dot, for example `admin:x@proxy`. A token before `@` with no scheme, for example `x@github.com/acme`, because it has the form of an email address.
-- A token in the place of the user, for example `https://x:x-oauth-basic@github.com`.
+- A login with no scheme before a host with no dot, for example `admin:x@proxy`. In the user, the scrubber finds such a login.
+- A value in a table, for example in CSV text or in the `value` of an HTML field.
 - An argument with no name in a command line, or a short option such as `-px`.
 - A token of less than 32 characters in a URL path.
 

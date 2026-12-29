@@ -10,6 +10,7 @@ use LogicException;
 use Mothtrap\Client;
 use Mothtrap\Options;
 use Mothtrap\Scope;
+use Mothtrap\Scrub\Budget;
 use Mothtrap\Scrubber;
 use Mothtrap\Tests\Support\Schema;
 use Mothtrap\Transport\MemoryTransport;
@@ -30,6 +31,19 @@ final class AppDataTest extends TestCase
 
     /** @var list<string> */
     private array $logged = [];
+
+    protected function setUp(): void
+    {
+        // These tests look at the size of an event, not at the work for it.
+        Budget::$limit = 100_000_000;
+        Budget::$seconds = 60.0;
+    }
+
+    protected function tearDown(): void
+    {
+        Budget::$limit = Budget::EVENT;
+        Budget::$seconds = Budget::SECONDS;
+    }
 
     /**
      * @param  array<string, mixed>  $options

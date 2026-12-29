@@ -17,6 +17,9 @@ enum Secret
     /** Only a word such as "code" matches. In a text, "code: 5" is prose. */
     case Common;
 
+    /** The word "code" or "key" in the data that the app writes. Only a random text is a secret. */
+    case Random;
+
     /** The value tells if it is a secret. Facts reads it. */
     case Unclear;
 

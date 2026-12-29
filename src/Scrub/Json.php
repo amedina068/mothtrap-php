@@ -184,8 +184,19 @@ final class Json
             $start = $bytes->skipSpace($colon + 1 + $sign);
             $first = $bytes->at($start);
             $secret = $rules->rule($key, $parent);
-            if ($secret === Secret::No && ! $rules->isInput && Keys::isCode($key) && ($isOauth ??= Fields::hasOauth($text))) {
+            if (in_array($secret, [Secret::No, Secret::Random], true) && ! $rules->isInput && Keys::isCode($key) && ($isOauth ??= Fields::hasOauth($text))) {
                 $secret = $rules->ofInput()->rule($key, $parent);
+            }
+            if ($secret === Secret::Random) {
+                $value = match ($first) {
+                    '"' => substr($bytes->part($start, self::stringEnd($bytes, $start)), 1, -1),
+                    '{', '[' => self::decode($bytes->part($start, self::valueEnd($bytes, $start)))[1],
+                    default => '',
+                };
+                if ($bytes->isOver()) {
+                    break;
+                }
+                $secret = Facts::isRandom($value) ? Secret::Yes : Secret::No;
             }
             if ($secret === Secret::Unclear) {
                 $hasState = Keys::isCode($key) && isset(($states ??= self::objectsWithState($bytes))[$blockStart]);
@@ -225,7 +236,7 @@ final class Json
             }
             // A list in PHP can be an object with the keys "0", "1" and more.
             $last = match (true) {
-                $key === '' || ctype_digit($key) => $parent,
+                $key === '' || Ascii::isDigits($key) => $parent,
                 strlen($key) > Keys::MAX_PARENT => '',
                 default => $key,
             };
@@ -482,7 +493,7 @@ final class Json
                     continue;
                 }
                 // a"b is one value, and a "b" is a value and a key.
-                if (str_contains(Source::SPACE, $before) || ! ctype_alnum($after)) {
+                if (str_contains(Source::SPACE, $before) || ! Ascii::isAlnum($after)) {
                     break;
                 }
             } elseif ($byte === "'" || $byte === '`' || $byte === '\\') {

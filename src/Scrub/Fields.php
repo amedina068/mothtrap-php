@@ -57,6 +57,9 @@ final class Fields
     private const SCHEMES = ['basic', 'bearer', 'token', 'apikey', 'negotiate', 'ntlm'];
 
     /** The words of a sentence about an option, for example "The --token option is required". */
+    /** The start of a variable or of a placeholder in a source line. */
+    private const SOURCE_STOPS = '$%{<';
+
     private const PROSE = '~^(?:(?:a|an|and|are|argument|as|at|by|can|cannot|does|flag|for|found|has|if|in|is|must|needs|not|of|on'
         . '|options?|or|parameter|requires|the|to|value|was|when|will|with|without)(?![A-Za-z0-9]))?[!-/:-@\[-`{-\~]*$~D';
 
@@ -155,6 +158,8 @@ final class Fields
             if ($key !== null && $this->isSecret($key, $sign, $index)) {
                 if ($key->secret === Secret::Unclear) {
                     $key->secret = Secret::Yes;
+                } elseif ($key->secret === Secret::Random) {
+                    $key->secret = Secret::Common;
                 }
                 $end = $this->value($key, $sign, $index);
             }
@@ -244,7 +249,7 @@ final class Fields
             // Only a query and a form have these escapes.
             $secret = $this->rules->ofInput()->textRule($name);
         }
-        if ($secret === Secret::No && $this->isParameter($name, $start, $signAt, $sign)) {
+        if (in_array($secret, [Secret::No, Secret::Random], true) && $this->isParameter($name, $start, $signAt, $sign)) {
             $secret = $this->rules->ofInput()->textRule($name);
         }
 
@@ -256,7 +261,7 @@ final class Fields
     {
         $bytes = $this->bytes;
         $value = null;
-        if ($this->rules->isSource && ! ($this->rules->hasStrong($key->name) && $this->isLiteral($sign, $at))) {
+        if ($this->rules->isSource && ! $this->isSourceSecret($key, $sign, $at)) {
             return false;
         }
         if ($sign === ':' && $key->quote === '"' && $at <= $this->jsonEnd) {
@@ -270,7 +275,7 @@ final class Fields
                 return (new Facts($key->name, ''))->holdsSecret($value);
             }
         }
-        if ($key->secret !== Secret::Unclear) {
+        if ($key->secret !== Secret::Unclear && $key->secret !== Secret::Random) {
             return true;
         }
         // The start of a value tells if it is random.
@@ -278,15 +283,46 @@ final class Fields
         $quote = self::quoteAt($bytes, $start);
         $rest = substr($bytes->text, $start + strlen((string) $quote), self::MAX_SHORT);
         $value = substr($rest, 0, strcspn($rest, $quote === null ? Source::SPACE . self::QUOTES : $quote[-1]));
+        $value = $quote === null ? self::firstValue($value) : $value;
 
-        return (new Facts($key->name, ''))->isSecretText($quote === null ? self::firstValue($value) : $value);
+        return $key->secret === Secret::Random ? Facts::isRandom($value) : (new Facts($key->name, ''))->isSecretText($value);
+    }
+
+    /**
+     * True when a sensitive key in a source line can have a secret. In
+     * $token = $request->token(), the value is code.
+     */
+    private function isSourceSecret(Key $key, string $sign, int $at): bool
+    {
+        $bytes = $this->bytes;
+        if ($key->quote !== null && strpbrk($key->name, '()$') !== false) {
+            // The code between two texts, for example in 'a' . $token . ':'.
+            return false;
+        }
+        if ($key->quote !== null && $sign === ':') {
+            return self::quoteAt($bytes, $bytes->skipSpace($at)) !== null;
+        }
+        if ($key->quote === null) {
+            $first = $bytes->at($at);
+            $isValue = $first !== '' && (! str_contains(Source::SPACE . self::SOURCE_STOPS, $first) || preg_match('~^%[0-9a-f]{2}~i', $bytes->part($at, $at + 3)) === 1);
+            if ($sign === '=' && ! $key->spaced && $isValue) {
+                // Also in connect(token=token): the name can be the secret in a script.
+                return true;
+            }
+            if ($sign === ':') {
+                // "password: hunter2" in a file that is not code. prose() looks at the value.
+                return Ascii::isAlnum($bytes->at($at + $bytes->run($at, " \t"))) || self::quoteAt($bytes, $at) !== null;
+            }
+        }
+
+        return ($sign !== '=>' || $this->rules->hasStrong($key->name)) && $this->isLiteral($key, $sign, $at);
     }
 
     /**
      * True when the value in a source line is a text, for example $token = 'x' and
-     * connect('token=x'). In $token = $request->token(), it is code.
+     * connect('token=x').
      */
-    private function isLiteral(string $sign, int $at): bool
+    private function isLiteral(Key $key, string $sign, int $at): bool
     {
         $bytes = $this->bytes;
         $string = $this->stringAt($at - strlen($sign));
@@ -294,10 +330,10 @@ final class Fields
         $quote = self::quoteAt($bytes, $value);
         if ($quote !== null) {
             // In trim($token, '='), the quote ends the text.
-            return $quote !== $string;
+            return $quote !== $string || (! $key->spaced && Ascii::isAlnum($bytes->at($value + strlen($quote))));
         }
 
-        return $string !== '' && $sign !== '=>' && strcspn($bytes->text, '$%{<', $value, 1) === 1;
+        return $string !== '' && $sign !== '=>' && strcspn($bytes->text, self::SOURCE_STOPS, $value, 1) === 1;
     }
 
     /** The quote of the text in the source line that has the index, or an empty text. */
@@ -305,16 +341,18 @@ final class Fields
     {
         $text = $this->bytes->text;
         [$at, $quote] = $this->lineString;
-        while (($at += strcspn($text, $quote === '' ? self::QUOTES : '\\' . $quote, $at)) < $index) {
-            if ($text[$at] === '\\') {
-                $at += 2;
-
-                continue;
+        while ($at < $index) {
+            $at += strcspn($text, $quote === '' ? self::QUOTES : '\\' . $quote, $at, $index - $at);
+            if ($at < $index) {
+                if ($text[$at] === '\\') {
+                    $at++;
+                } else {
+                    $quote = $quote === '' ? $text[$at] : '';
+                }
+                $at++;
             }
-            $quote = $quote === '' ? $text[$at] : '';
-            $at++;
         }
-        $this->lineString = [min($at, $index), $quote];
+        $this->lineString = [$at, $quote];
 
         return $quote;
     }
@@ -414,7 +452,7 @@ final class Fields
             return null;
         }
         $secret = $this->rules->textRule($name);
-        if ($secret === Secret::No && ! $isJson && ! $this->rules->isInput && Keys::isCode($name) && $this->isOauth()) {
+        if (in_array($secret, [Secret::No, Secret::Random], true) && ! $isJson && ! $this->rules->isInput && Keys::isCode($name) && $this->isOauth()) {
             $secret = $this->rules->ofInput()->textRule($name);
         }
 
@@ -557,7 +595,7 @@ final class Fields
         $after = $bytes->at($end + strlen($quote));
 
         return $isInside
-            ? $opens || ctype_alnum($after)
+            ? $opens || Ascii::isAlnum($after)
             : $opens && $after !== '' && ! str_contains(Source::SPACE . ',;)]}', $after);
     }
 
@@ -642,7 +680,7 @@ final class Fields
             return $at + strlen(Scrubber::FILTERED);
         }
         // "password=&user=ana@example.com"
-        $hasNone = $value === '' ? in_array($bytes->at($at), ['', '&'], true) : ctype_alpha($value) && self::stays($key->name, $value);
+        $hasNone = $value === '' ? in_array($bytes->at($at), ['', '&'], true) : Ascii::isLetters($value) && self::stays($key->name, $value);
         $cut = $hasNone ? null : $this->cutEnd($key, $end);
         if ($cut !== null) {
             return $this->replace($at, $cut);
@@ -721,7 +759,7 @@ final class Fields
     private function loginEnd(Key $key, int $at, int $end): ?int
     {
         $value = $this->bytes->part($at, $end);
-        if ($value !== Scrubber::FILTERED && ($value === '' || ctype_alpha($value)) && self::stays($key->name, $value)) {
+        if ($value !== Scrubber::FILTERED && ($value === '' || Ascii::isLetters($value)) && self::stays($key->name, $value)) {
             return null;
         }
         $cut = $this->cutEnd($key, $end);
@@ -1018,7 +1056,7 @@ final class Fields
         // ":name" is a parameter in SQL, and ":s3cretPass" is a password.
         return $value === Scrubber::FILTERED
             || preg_match('~^(?:(?:none|null|nil|undefined|true|false|\?)\.?|:(?-i:[a-z_]+)|%[a-z0-9_.]|\{(?:[0-9]{1,2}|[a-z_.]+)\}|\$[0-9]{1,2})$~iD', $value) === 1
-            || (ctype_digit($value) && preg_match('~(?:tokens|counts)$~iD', $key) === 1);
+            || (Ascii::isDigits($value) && preg_match('~(?:tokens|counts)$~iD', $key) === 1);
     }
 
     /**
@@ -1079,7 +1117,12 @@ final class Fields
     {
         $size = strlen($quote);
         $end = self::findQuote($bytes, $start, $quote, false);
-        while (ctype_alnum($bytes->at($end + $size)) && $bytes->run($end, '\\') === $size - 1) {
+        $slashes = $bytes->run($end, '\\');
+        if ($slashes < $size - 1 && Ascii::isAlnum($bytes->at($end + $slashes + 1))) {
+            // In \"hun"ter2\", the second quote is a part of the secret.
+            $end = self::findQuote($bytes, $end + $slashes + 1, $quote, true);
+        }
+        while (Ascii::isAlnum($bytes->at($end + $size)) && $bytes->run($end, '\\') === $size - 1) {
             $next = self::findQuote($bytes, $end + $size, $quote, true);
             if ($next >= $bytes->length || ($quote === "'" && $bytes->at($next + 1) === "'")) {
                 break;
@@ -1239,6 +1282,10 @@ final class Fields
                 break;
             }
             $word = $bytes->part($value, $end);
+            if ($rules->isSource && (($open !== null && $from > $index) || ! Ascii::isAlnum($word[0] ?? ''))) {
+                // The next argument of a call.
+                continue;
+            }
             if ($word !== '' && $word !== Scrubber::FILTERED && ($open !== null || preg_match(self::PROSE, $word) !== 1) && $rules->isSecretPair($name, $word)) {
                 $edits->replace($value, $end, Scrubber::FILTERED);
                 $index = $end;
