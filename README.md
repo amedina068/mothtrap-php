@@ -333,7 +333,7 @@ The SDK writes its problems to the PHP error log with the prefix `[mothtrap]`. I
 
 | SDK | PHP | Protocol | Oldest Mothtrap server |
 |---|---|---|---|
-| 0.4 to 0.9 | 8.2, 8.3, 8.4, 8.5 | 1.3 | v0.4.0. Deploys need v0.6.0. |
+| 0.4 to 0.10 | 8.2, 8.3, 8.4, 8.5 | 1.3 | v0.4.0. Deploys need v0.6.0. |
 | 0.3 | 8.2, 8.3, 8.4, 8.5 | 1.2 | v0.4.0. Deploys need v0.6.0. |
 | 0.2 | 8.2, 8.3, 8.4, 8.5 | 1.1 | v0.4.0 |
 | 0.1 | 8.2, 8.3, 8.4, 8.5 | 1.0 | v0.4.0 |
