@@ -133,9 +133,12 @@ final class Logins
         $colon = $at = null;
         $password = $start;
         $hasAddress = false;
-        // The text after the last "@" or after a ":".
+        // The start of the text that isHostPiece() did not read. It is after the last "@",
+        // after a ":" or after the last mark.
         $piece = $start;
         $afterColon = false;
+        // The text before the last mark is a part of a password.
+        $isOpen = false;
         $index = $start;
         $length = strlen($text);
         $stops = "<>@:/?#\"'` \t\n\f\r&" . ($encoded ? '%' : '');
@@ -155,7 +158,7 @@ final class Logins
             if ($byte === '@') {
                 $at = $index;
                 $piece = $next;
-                $afterColon = false;
+                $afterColon = $isOpen = false;
             } elseif ($byte === ':') {
                 if (self::startsUrl($text, $next, $encoded)) {
                     break;
@@ -166,14 +169,18 @@ final class Logins
                     $hasAddress = $at !== null;
                     $piece = $next;
                     $afterColon = true;
+                    $isOpen = false;
                 } elseif ($at !== null) {
                     $piece = $next;
                     $afterColon = true;
+                    $isOpen = false;
                 }
             } elseif (strpos('/?#"\'`', $byte) !== false) {
-                if (($at === null && $colon === null) || self::isHostPiece(substr($text, $piece, $index - $piece), $afterColon, $encoded)) {
+                if (($at === null && $colon === null) || self::isHostPiece(substr($text, $piece, $index - $piece), $afterColon, $isOpen, $encoded)) {
                     break;
                 }
+                $piece = $next;
+                $isOpen = true;
             }
             $index = $next;
         }
@@ -181,16 +188,19 @@ final class Logins
         return [$colon, $password, $at, $hasAddress, min($index, $length)];
     }
 
-    /** True when the text is a host or a port, and not a part of a password. */
-    private static function isHostPiece(string $piece, bool $afterColon, bool $encoded): bool
+    /**
+     * True when the text is a host or a port, and not a part of a password.
+     *
+     * @param  bool  $isOpen  A part of the password is before this text. Then it cannot be a port.
+     */
+    private static function isHostPiece(string $piece, bool $afterColon, bool $isOpen, bool $encoded): bool
     {
-        if (! $afterColon && strcasecmp($piece, 'localhost') === 0) {
+        if (! $afterColon && ! $isOpen && strcasecmp($piece, 'localhost') === 0) {
             return true;
         }
-        // The marks before the last one are not a part of a port or of a host.
-        $read = strtr($encoded ? self::decoded($piece) : $piece, ['/' => '', '?' => '', '#' => '', '"' => '', "'" => '', '`' => '']);
+        $read = $encoded ? self::decoded($piece) : $piece;
 
-        return $afterColon ? strspn($read, '0123456789[]:\\') === strlen($read) : str_contains($read, '.');
+        return $afterColon ? ! $isOpen && strspn($read, '0123456789[]:\\') === strlen($read) : str_contains($read, '.');
     }
 
     /**

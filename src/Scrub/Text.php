@@ -83,7 +83,7 @@ final class Text
     private const KEY_BODY = '~^(?:[\s:;,"\'`+>|*#]|\\\\++[nr])*+(?:'
         . '(?:' . self::KEY_HEADER . '(?s:.*?)(?<![A-Za-z0-9+/=]))?[A-Za-z0-9+/=]{16,}+(?!:)'
         // A size limit can cut the body after some characters.
-        . '|(?:' . self::KEY_HEADER . '(?s:.*)(?:[\n\r]|\\\\++[nr]))?[A-Za-z0-9+/=]++(?:\.\.\.|…)$'
+        . '|(?:' . self::KEY_HEADER . '(?s:.*)(?:[\n\r]|\\\\[nr]))?[A-Za-z0-9+/=]++(?:\.\.\.|…)$'
         . '|(?<=[nr\s])[A-Za-z0-9+/=]{4,}+(?:\\\\++[nr]|[\s"\'])*+$)~D';
 
     /**
@@ -270,6 +270,11 @@ final class Text
             && preg_match('~^[A-Za-z0-9_\-]++$~D', $part) === 1
             && strpbrk($part, '0123456789') !== false
             && substr_count($part, '-') + substr_count($part, '_') <= 3
-            && preg_match(self::UUID, $part) !== 1;
+            && ! self::isUuid($part);
+    }
+
+    public static function isUuid(string $text): bool
+    {
+        return preg_match(self::UUID, $text) === 1;
     }
 }

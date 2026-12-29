@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Mothtrap\Scrub;
 
 use ArrayObject;
+use Closure;
 use Mothtrap\Scrubber;
 use stdClass;
 use Throwable;
@@ -153,6 +154,9 @@ final class Rules
             return Secret::Yes;
         }
         $rule = $this->inSession && Keys::isSessionSecret($key) ? Secret::Yes : Keys::rule($key, $parent, $this->isInput);
+        if ($rule === Secret::No && $this->inSession && ! Keys::isId($key)) {
+            $rule = Secret::Random;
+        }
 
         return $rule === Secret::No || ($rule === Secret::Unclear && $this->inAnswer && Keys::isCode($key)) || isset($this->allowed[Keys::exact($key)])
             ? Secret::No
@@ -173,7 +177,7 @@ final class Rules
 
         return match ($rule) {
             Secret::Unclear => (new Facts($key, ''))->isSecretText($value),
-            Secret::Random => Facts::isRandom($value),
+            Secret::Random => Facts::isRandomField($key, $value),
             default => $rule !== Secret::No,
         };
     }
@@ -231,22 +235,36 @@ final class Rules
     }
 
     /**
+     * The fields of an object. After the limit, it is still an object with its keys.
+     *
      * @param  array<mixed>  $fields
      * @return array<mixed>
      */
     private function fields(array $fields, string $parent): array
+    {
+        $read = $this->reader($fields, $parent);
+        foreach ($fields as $key => $value) {
+            $fields[$key] = $read((string) $key, $value);
+        }
+
+        return $fields;
+    }
+
+    /**
+     * The rules for each key of an object and its value.
+     *
+     * @param  array<mixed>  $fields
+     * @return Closure(string, mixed): mixed
+     */
+    public function reader(array $fields, string $parent = ''): Closure
     {
         $isOauth = false;
         foreach ($this->isInput ? [] : self::OAUTH_NAMES as $name) {
             $isOauth = $isOauth || array_key_exists($name, $fields);
         }
         $hasState = array_key_exists(self::STATE, $fields);
-        foreach ($fields as $key => $value) {
-            $key = (string) $key;
-            $fields[$key] = ($isOauth && Keys::isCode($key) ? $this->ofInput() : $this)->entry($key, $value, $parent, $hasState);
-        }
 
-        return $fields;
+        return fn(string $key, mixed $value): mixed => ($isOauth && Keys::isCode($key) ? $this->ofInput() : $this)->entry($key, $value, $parent, $hasState);
     }
 
     /**
@@ -261,14 +279,8 @@ final class Rules
         if (Budget::isOver() && ! is_int($value) && ! is_float($value)) {
             return self::isPlain($value) ? $value : Budget::TRUNCATED;
         }
-        $rule = $this->rule($key, $parent);
-        if ($rule === Secret::Unclear) {
-            $rule = (new Facts($key, $parent, $hasState))->holdsSecret($value) ? Secret::Yes : Secret::No;
-        } elseif ($rule === Secret::Random) {
-            $rule = Facts::isRandom($value) ? Secret::Yes : Secret::No;
-        }
         $isObject = $value instanceof stdClass || (is_array($value) && ! array_is_list($value));
-        if ($rule !== Secret::No && ($rule !== Secret::NotObject || ! $isObject)) {
+        if ($this->hides($key, $value, $isObject, $parent, $hasState)) {
             return self::isPlain($value) && ! $this->hasProjectWord($key) ? $value : Scrubber::FILTERED;
         }
         if (! is_string($value) && ! is_array($value) && ! $isObject) {
@@ -285,8 +297,20 @@ final class Rules
         return (is_string($value) && ! str_contains($value, '{') ? $this : $this->under($name))->deep($value, $name);
     }
 
+    /** True when the key tells that the full value is a secret. */
+    private function hides(string $key, mixed $value, bool $isObject, string $parent = '', bool $hasState = false): bool
+    {
+        $rule = $this->rule($key, $parent);
+
+        return match ($rule) {
+            Secret::Unclear => (new Facts($key, $parent, $hasState))->holdsSecret($value),
+            Secret::Random => Facts::isRandomField($key, $value),
+            default => $rule !== Secret::No && ($rule !== Secret::NotObject || ! $isObject),
+        };
+    }
+
     /** True for a value that is never a secret: null, true, false and an empty value. */
-    private static function isPlain(mixed $value): bool
+    public static function isPlain(mixed $value): bool
     {
         return $value === null || is_bool($value) || $value === [] || (is_string($value) && Fields::isPlainText($value))
             || ($value instanceof stdClass && (array) $value === []);
@@ -298,13 +322,9 @@ final class Rules
         if (! is_array($value)) {
             return $this->entry($name, $value);
         }
-        if ($this->entry($name, $value) !== Scrubber::FILTERED) {
-            $clean = $this->under($name)->deep($value, $name);
-            if ($this->rule($name, '') !== Secret::Random || ! is_array($clean)) {
-                return $clean;
-            }
-
-            return array_map(static fn(mixed $item): mixed => Facts::isRandom($item) ? Scrubber::FILTERED : $item, $clean);
+        Budget::take(strlen($name));
+        if (! $this->hides($name, $value, ! array_is_list($value))) {
+            return $this->under($name)->deep($value, $name);
         }
 
         return array_map(fn(mixed $item): mixed => self::isPlain($item) && ! $this->hasProjectWord($name) ? $item : Scrubber::FILTERED, $value);

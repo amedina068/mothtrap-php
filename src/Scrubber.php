@@ -17,9 +17,10 @@ use Mothtrap\Scrub\Words;
 use Throwable;
 
 /**
- * Removes secrets before the event leaves the app. The rules are the default
- * rules of the Mothtrap server, so the two give the same result:
- * tests/Fixtures/filter-cases.json has the cases of the server.
+ * Removes secrets before the event leaves the app. The rules start from the default
+ * rules of the Mothtrap server: tests/Fixtures/filter-cases.json has its cases. The
+ * SDK also filters some values that the server keeps, for example an email address
+ * in a text and a random value under "key". ServerRulesTest has the differences.
  *
  * The rules look for credentials: passwords, tokens, keys, cookies, the logins
  * of a URL, private keys and card numbers. The secret becomes [Filtered], and
@@ -44,6 +45,9 @@ final class Scrubber
      * can have its end there.
      */
     private const CUT_MARGIN = 1024;
+
+    /** An object with this number of characters as JSON can use much of the limit. */
+    private const LARGE = 10_000;
 
     /** The rules for the data that the app writes. */
     private Rules $data;
@@ -112,7 +116,7 @@ final class Scrubber
     {
         return match ($this->data->rule($key, '')) {
             Secret::Unclear => is_object($value) || (new Facts($key, ''))->holdsSecret($value),
-            Secret::Random => Facts::isRandom($value),
+            Secret::Random => Facts::isRandomField($key, $value),
             default => $this->isSensitive($key),
         };
     }
@@ -263,11 +267,76 @@ final class Scrubber
      */
     public function scrubContexts(array $contexts): array
     {
-        foreach ($contexts as $name => $context) {
-            $contexts[$name] = $this->safe($context, fn(): mixed => $this->data->context((string) $name, $context));
+        return $this->scrubData($contexts, [])[0];
+    }
+
+    /**
+     * Applies the key rules to the contexts and to "extra", the small values first.
+     * One large value can use the limit of the event. The small values, for example
+     * the id of an order, tell most about the error.
+     *
+     * @internal
+     *
+     * @param  array<mixed>  $contexts
+     * @param  array<mixed>  $extra
+     * @return array{array<mixed>, array<mixed>}
+     */
+    public function scrubData(array $contexts, array $extra): array
+    {
+        $clean = [$contexts, $extra];
+        $rules = [$this->data->context(...), $this->data->reader($extra)];
+        $sizes = [];
+        foreach ($clean as $part => $values) {
+            foreach ($values as $key => $value) {
+                $sizes[] = [self::size($value), $part, $key];
+            }
+        }
+        usort($sizes, static fn(array $a, array $b): int => $a[0] <=> $b[0]);
+        foreach ($sizes as [, $part, $key]) {
+            $value = $clean[$part][$key];
+            $sorted = self::smallFirst($value);
+            $result = $this->safe($value, static fn(): mixed => $rules[$part]((string) $key, $sorted));
+            // The fields go back to their order.
+            $clean[$part][$key] = is_array($value) && is_array($result) ? array_replace(array_intersect_key($value, $result), $result) : $result;
         }
 
-        return $contexts;
+        return $clean;
+    }
+
+    /**
+     * Sorts the fields of a large object by their size. A large field then does not
+     * use the limit of the small fields after it.
+     */
+    private static function smallFirst(mixed $value): mixed
+    {
+        if (! is_array($value) || array_is_list($value) || self::size($value) < self::LARGE) {
+            return $value;
+        }
+        $sizes = array_map(self::size(...), $value);
+        asort($sizes);
+
+        return array_replace($sizes, $value);
+    }
+
+    private static function size(mixed $value): int
+    {
+        return match (true) {
+            is_string($value) => strlen($value),
+            is_array($value) || is_object($value) => strlen((string) json_encode($value, JSON_PARTIAL_OUTPUT_ON_ERROR)),
+            default => 0,
+        };
+    }
+
+    /**
+     * Applies the key rules to a key that the SDK cuts. Its end can tell that the
+     * value is a secret, for example "..._password". The rules do not read a very
+     * long key, so its value is a secret.
+     *
+     * @internal
+     */
+    public function scrubCutKey(string $key, mixed $value): mixed
+    {
+        return Rules::isPlain($value) || (strlen($key) <= self::CUT_MARGIN && ! $this->isSecret($key, $value)) ? $value : self::FILTERED;
     }
 
     /**

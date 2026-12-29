@@ -111,7 +111,7 @@ final class Fields
      */
     public static function filter(string $text, string $parent, int $depth, Rules $rules): string
     {
-        if ($rules->isSource || ! Json::isJson($text)) {
+        if ($rules->isSource || Json::isEscaped($text) || ! Json::isJson($text)) {
             return (new self($text, $rules))->scan();
         }
         $scan = new self(Json::keys($text, $parent, false, $depth, $rules), $rules);
@@ -285,7 +285,7 @@ final class Fields
         $value = substr($rest, 0, strcspn($rest, $quote === null ? Source::SPACE . self::QUOTES : $quote[-1]));
         $value = $quote === null ? self::firstValue($value) : $value;
 
-        return $key->secret === Secret::Random ? Facts::isRandom($value) : (new Facts($key->name, ''))->isSecretText($value);
+        return $key->secret === Secret::Random ? Facts::isRandomField($key->name, $value) : (new Facts($key->name, ''))->isSecretText($value);
     }
 
     /**
@@ -509,7 +509,7 @@ final class Fields
                 return null;
             }
 
-            return $this->replace($start, $end);
+            return $this->replace($start, $this->nestedEnd($start, $end, $quote));
         }
         if ($sign === ':' || $sign === '=>') {
             if ($key->secret === Secret::Common) {
@@ -533,6 +533,22 @@ final class Fields
         }
 
         return $this->assigned($key, $at + $line);
+    }
+
+    /**
+     * The end of a value, before a key that is in the value. In
+     * "password": "{"token": "x"}", the value has JSON text with no escapes. Its first
+     * quotes are the quotes of a key, so the scan must read this key.
+     */
+    private function nestedEnd(int $start, int $end, string $quote): int
+    {
+        if ($this->bytes->at($this->bytes->skipSpace($end + strlen($quote))) !== ':') {
+            return $end;
+        }
+        $value = $this->bytes->part($start, $end);
+        $key = str_contains($value, '{') ? strrpos($value, $quote) : false;
+
+        return $key === false || $key === 0 ? $end : $start + $key;
     }
 
     /** True for 'password' => 'required|min:8' in the source lines of a frame. */

@@ -63,6 +63,16 @@ final class Json
     }
 
     /**
+     * True for JSON text whose quotes have backslashes, for example {\"session\":\"x\"}.
+     * A tool that writes a JSON string with no quotes around it makes such a text.
+     * keys() cannot read it.
+     */
+    public static function isEscaped(string $text): bool
+    {
+        return preg_match('~^[{\[][\s{\[]*+\\\\~', $text) === 1;
+    }
+
+    /**
      * The index after the JSON at the start of the text. Other text can come after
      * it, for example {"id":5} password="x". There, a quote is not a quote of JSON.
      * The JSON can be many objects, for example one on each line.
@@ -189,14 +199,15 @@ final class Json
             }
             if ($secret === Secret::Random) {
                 $value = match ($first) {
-                    '"' => substr($bytes->part($start, self::stringEnd($bytes, $start)), 1, -1),
+                    // PHP writes "/" as "\/".
+                    '"' => str_replace('\/', '/', substr($bytes->part($start, self::stringEnd($bytes, $start)), 1, -1)),
                     '{', '[' => self::decode($bytes->part($start, self::valueEnd($bytes, $start)))[1],
                     default => '',
                 };
                 if ($bytes->isOver()) {
                     break;
                 }
-                $secret = Facts::isRandom($value) ? Secret::Yes : Secret::No;
+                $secret = Facts::isRandomField($key, $value) ? Secret::Yes : Secret::No;
             }
             if ($secret === Secret::Unclear) {
                 $hasState = Keys::isCode($key) && isset(($states ??= self::objectsWithState($bytes))[$blockStart]);
@@ -225,7 +236,7 @@ final class Json
                 $value = $bytes->part($start, $end);
                 $isScalar = ! in_array($first, ['"', '{', '['], true) || $value === '';
                 // The status of an answer is not a code of one use.
-                $isStatus = $secret === Secret::Common && preg_match('~^-*(?=[^0-9]*[0-9]).{1,3}$~sD', $value) === 1;
+                $isStatus = $secret === Secret::Common && preg_match('~^-*+(?=[^0-9]{0,2}[0-9]).{1,3}$~sD', $value) === 1;
                 if (($body || ! $isScalar || ! ($isStatus || $value === '' || Fields::stays($key, $value)))
                     && ! self::isPlain($bytes, $value, $end, $key, $rules)) {
                     $edits->replace($start, $end, '"' . Scrubber::FILTERED . '"');

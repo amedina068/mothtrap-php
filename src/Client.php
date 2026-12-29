@@ -668,6 +668,8 @@ final class Client
             if (! $this->options->enabled || $this->options->maxBreadcrumbs === 0) {
                 return;
             }
+            // The message comes before the data, so a long message always keeps its start.
+            $message = Serializer::cut($message, Breadcrumb::MAX_MESSAGE, $this->textScrubber());
             // The scope keeps a copy, not the live objects (audit P9).
             $copy = [];
             $serialized = $data === [] ? [] : Serializer::value($data, 3, $this->textScrubber());
@@ -1337,10 +1339,7 @@ final class Client
             return $clean;
         };
 
-        $event = EventArray::mapFrames($event, static function (array $frame) use ($scrubber, $scrubLine): array {
-            if (isset($frame['vars'])) {
-                $frame['vars'] = $scrubber->scrubDeep($frame['vars']);
-            }
+        $event = EventArray::mapFrames($event, static function (array $frame) use ($scrubLine): array {
             if (is_array($frame['context'] ?? null)) {
                 foreach (['pre', 'post'] as $side) {
                     if (is_array($frame['context'][$side] ?? null)) {
@@ -1361,10 +1360,11 @@ final class Client
         }
         $event = EventArray::mapKey($event, 'tags', $scrubber->scrubTags(...));
         $event = EventArray::mapKey($event, 'fingerprint', static fn(array $parts): array => array_map(static fn(mixed $part): mixed => is_string($part) ? $scrubber->scrubText($part) : $part, $parts));
-        if (isset($event['extra'])) {
-            $event['extra'] = $scrubber->scrubDeep($event['extra']);
-        }
-        $event = EventArray::mapKey($event, 'contexts', $scrubber->scrubContexts(...));
+        // An event processor can put an object here.
+        $contexts = (array) ($event['contexts'] ?? []);
+        $extra = (array) ($event['extra'] ?? []);
+        [$contexts, $extra] = $scrubber->scrubData($contexts, $extra);
+        $event = array_replace($event, array_filter(['contexts' => $contexts, 'extra' => $extra]));
         if (is_array($event['breadcrumbs'] ?? null)) {
             // The breadcrumbs of the scope are at the start of the list. An
             // event processor can change them. Then they need a new scrub. The last
@@ -1375,6 +1375,9 @@ final class Client
                 $event['breadcrumbs'][$index] = is_array($crumb) && ! $same ? $this->scrubBreadcrumb($crumb) : $crumb;
             }
         }
+
+        // The arguments of the calls can be large, so they come after the data of the app.
+        $event = EventArray::mapFrames($event, static fn(array $frame): array => isset($frame['vars']) ? array_replace($frame, ['vars' => $scrubber->scrubDeep($frame['vars'])]) : $frame);
 
         // A client writes this data, so it comes last and has its own limits.
         $event = Budget::forRequest(static fn(): array => EventArray::mapKey($event, 'request', static function (array $request) use ($scrubber, $transaction): array {

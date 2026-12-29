@@ -356,14 +356,24 @@ final class Facts
     }
 
     /**
-     * True for a text that has a long part with letters and digits in no order.
-     * The name of a class, for example "PBKDF2SHA1PasswordHasher", and a UUID do
-     * not have one.
+     * Tells if the value of a key with the rule Secret::Random is a secret. In the
+     * object of a session, the rules read each field, so only a text or a list of
+     * texts counts there.
      */
+    public static function isRandomField(string $key, mixed $value): bool
+    {
+        if (! Keys::isCodeOrKey($key)) {
+            $value = array_filter(Rules::isList($value) ? $value : [$value], is_string(...));
+        }
+
+        return self::isRandom($value);
+    }
+
     /**
      * True for a text such as "Zq7Rk2Lm9Xp4Vt8B": one word with a small letter, a
-     * capital and a digit, that is not the name of a class. A hash with 32 or more
-     * characters is also random. In a list and in an object, each item counts.
+     * capital and a digit, that is not the name of a class. The word can have the
+     * marks of a credential, for example "4/0AX4XfWhzq9XkT2mVbR7". A hash with 32 or
+     * more characters is also random. In a list and in an object, each item counts.
      */
     public static function isRandom(mixed $value): bool
     {
@@ -374,10 +384,31 @@ final class Facts
             return false;
         }
 
-        return Text::isTokenLike($value) || preg_match('~^(?=[^a-z]*+[a-z])(?=[^A-Z]*+[A-Z])(?=[^0-9]*+[0-9])[A-Za-z0-9_\-]{16,}$~D', $value) === 1
-            && self::isLongToken($value);
+        if (Text::isTokenLike($value) || (self::isMixed($value) && self::isLongToken($value))) {
+            return true;
+        }
+        // "uploads/aB3dE5fG7hJ9kL2mN4.jpg" is the name of a file.
+        if (preg_match('~^[A-Za-z0-9._\~+/=|:\-]{16,}+$~D', $value) !== 1 || Text::isUuid($value) || preg_match('~\.(?=[0-9]*+[a-z])[a-z0-9]{1,5}$~D', $value) === 1) {
+            return false;
+        }
+        // Only Base64 ends with "=". There, "+" and "/" are characters of the word.
+        $words = str_ends_with($value, '=') ? strtr($value, ['+' => '', '/' => '']) : $value;
+        preg_match_all('~[A-Za-z0-9]{16,}+~', $words, $parts);
+
+        return array_filter($parts[0], static fn(string $part): bool => self::isMixed($part) && self::isLongToken($part)) !== [];
     }
 
+    /** True for one word of 16 or more characters with a small letter, a capital and a digit. */
+    private static function isMixed(string $value): bool
+    {
+        return preg_match('~^(?=[^a-z]*+[a-z])(?=[^A-Z]*+[A-Z])(?=[^0-9]*+[0-9])[A-Za-z0-9_\-]{16,}+$~D', $value) === 1;
+    }
+
+    /**
+     * True for a text that has a long part with letters and digits in no order.
+     * The name of a class, for example "PBKDF2SHA1PasswordHasher", and a UUID do
+     * not have one.
+     */
     private static function isLongToken(string $value): bool
     {
         preg_match_all('~[A-Za-z0-9]{16,}+~', $value, $parts);

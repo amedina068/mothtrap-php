@@ -415,6 +415,12 @@ final class Keys
         return preg_match('~(?:code|key)[^a-z0-9]*$~iD', $key) === 1 && in_array(strtolower(self::names($key)[0] ?? ''), ['code', 'key'], true);
     }
 
+    /** True for the name of an id, for example "payment_intent_id" and "orderId". */
+    public static function isId(string $key): bool
+    {
+        return self::endsWithWord($key, ['id', 'ids']);
+    }
+
     public static function isCode(string $key): bool
     {
         return preg_match('~code[^a-z0-9]*$~iD', $key) === 1 && strtolower(self::names($key)[0] ?? '') === 'code';

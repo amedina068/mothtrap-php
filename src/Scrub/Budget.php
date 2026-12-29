@@ -87,6 +87,11 @@ final class Budget
          * scrub, which starts with the message.
          */
         private bool $canUseAll,
+        /**
+         * The first long text of a breadcrumb always passes. Its length has a limit, and
+         * the developer needs its start, for example the start of a long query.
+         */
+        private bool $passesNext = false,
     ) {}
 
     /**
@@ -104,7 +109,7 @@ final class Budget
     public static function startBreadcrumb(): ?self
     {
         $outer = self::$current;
-        self::$current = new self(min(self::BREADCRUMB, self::$limit), true);
+        self::$current = new self(min(self::BREADCRUMB, self::$limit), true, true);
 
         return $outer;
     }
@@ -212,11 +217,12 @@ final class Budget
         foreach (self::MARKS as $mark => $cost) {
             $size += ($counts[$mark] ?? 0) * ($cost - 1);
         }
-        if (! $budget->hasSpace($size)) {
+        if (! $budget->hasSpace($size) && ! $budget->passesNext) {
             $budget->refused++;
 
             return self::TRUNCATED;
         }
+        $budget->passesNext = false;
         $budget->add($size);
         $start = $length < self::MEASURED ? null : self::now();
         $budget->isReading = true;

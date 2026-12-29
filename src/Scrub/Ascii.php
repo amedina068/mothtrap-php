@@ -31,9 +31,4 @@ final class Ascii
     {
         return $text !== '' && strspn($text, self::DIGITS . self::LETTERS) === strlen($text);
     }
-
-    public static function isHex(string $text): bool
-    {
-        return $text !== '' && strspn($text, self::DIGITS . 'abcdefABCDEF') === strlen($text);
-    }
 }

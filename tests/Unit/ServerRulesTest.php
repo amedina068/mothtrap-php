@@ -153,7 +153,7 @@ final class ServerRulesTest extends TestCase
         }
 
         self::assertSame([], array_values(array_diff(array_keys(self::DIFFERENCES), $names)));
-        self::assertCount(377, $names);
+        self::assertCount(383, $names);
     }
 
     public function test_a_short_word_in_a_usual_word_is_not_a_secret(): void
@@ -274,27 +274,46 @@ final class ServerRulesTest extends TestCase
             '&', '=', 'https://hooks.slack.com/services/', 'hook.a.', 'discord.com/api/webhooks/1/a ', 'AKIA', 'eyJ', 'eyJa.', '-----BEGIN PRIVATE KEY-----', '-----BEGIN PRIVATE KEY-----comment:' . str_repeat('aA', 5_000), "\u{e9}", 'cookie: a=b; ',
         ];
         foreach ($parts as $part) {
-            $ratios = [];
-            for ($try = 0; $try < 8; $try++) {
-                $times = [];
-                foreach ([20_000, 160_000] as $size) {
-                    $text = str_repeat($part, intdiv($size, strlen($part))) . ' make.com/x';
-                    $before = getrusage();
-                    $scrubber->scrubText($text);
-                    $scrubber->scrubBody($text);
-                    $after = getrusage();
-                    self::assertIsArray($before);
-                    self::assertIsArray($after);
-                    $times[] = ($after['ru_utime.tv_sec'] - $before['ru_utime.tv_sec']) * 1000 + ($after['ru_utime.tv_usec'] - $before['ru_utime.tv_usec']) / 1000;
-                }
-                // A rule with two loops needs 64 times the time for 8 times the text.
-                if ($times[1] < 24 * $times[0] + 5) {
-                    continue 2;
-                }
-                $ratios[] = round($times[1] / max($times[0], 0.001));
-            }
-            self::fail($part . ' is not linear. The ratios of the times are ' . implode(', ', $ratios));
+            self::assertLinear($scrubber, '', $part, ' make.com/x');
         }
-        $this->addToAssertionCount(count($parts));
+    }
+
+    /**
+     * In each of these texts, one character is in two parts of a rule that are neighbors.
+     */
+    public function test_a_long_value_needs_linear_time(): void
+    {
+        $scrubber = new Scrubber();
+        $begin = '-----BEGIN RSA PRIVATE KEY-----';
+        foreach ([
+            ['{"code":', '-', ''], ['h://a:', 'b/', '@x'], ['h://a:', 'b?', '@x'], ['h%3a%2f%2fa:', 'b%2f', '%40x'], ['m:/', '/:A', '@'], ['h://a@', 'b:c#', '@x'],
+            [$begin, '+', ':'], [$begin, '=', ':'], [$begin, '\\', 'x'], [$begin . 'comment:', '\\', 'x'], [$begin . 'comment:', '\\n', 'x'], [$begin . 'comment:', "a\n", '...x'], [$begin . 'comment:', '+a', ':'],
+        ] as [$start, $part, $end]) {
+            self::assertLinear($scrubber, $start, $part, $end);
+        }
+    }
+
+    private static function assertLinear(Scrubber $scrubber, string $start, string $part, string $end): void
+    {
+        $ratios = [];
+        for ($try = 0; $try < 8; $try++) {
+            $times = [];
+            foreach ([20_000, 160_000] as $size) {
+                $text = $start . str_repeat($part, intdiv($size, strlen($part))) . $end;
+                $before = getrusage();
+                $scrubber->scrubText($text);
+                $scrubber->scrubBody($text);
+                $after = getrusage();
+                self::assertIsArray($before);
+                self::assertIsArray($after);
+                $times[] = ($after['ru_utime.tv_sec'] - $before['ru_utime.tv_sec']) * 1000 + ($after['ru_utime.tv_usec'] - $before['ru_utime.tv_usec']) / 1000;
+            }
+            // A rule with two loops needs 64 times the time for 8 times the text.
+            if ($times[1] < 24 * $times[0] + 5) {
+                return;
+            }
+            $ratios[] = round($times[1] / max($times[0], 0.001));
+        }
+        self::fail($start . $part . ' is not linear. The ratios of the times are ' . implode(', ', $ratios));
     }
 }

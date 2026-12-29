@@ -8,6 +8,7 @@ use Mothtrap\Client;
 use Mothtrap\Options;
 use Mothtrap\Scrub\Budget;
 use Mothtrap\Scrubber;
+use Mothtrap\Tests\Support\Schema;
 use Mothtrap\Transport\MemoryTransport;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -175,6 +176,203 @@ final class ScrubberUnionTest extends TestCase
 
         // The next event has its own limit.
         self::assertSame(['a' => 'text'], self::send(['extra' => ['a' => 'text']])['extra']);
+    }
+
+    public function test_an_event_over_the_limit_keeps_its_form(): void
+    {
+        $rows = array_fill(0, 100, str_repeat('--password ' . self::SECRET . ' @:', 200));
+        $data = ['row' => ['id' => 'a', 'tags' => ['b']], 'name' => 'c', 'rows' => $rows];
+        $time = '2026-12-28T10:00:00.000000Z';
+        $five = ['one' => $data, 'two' => $data, 'three' => $data, 'four' => $data, 'five' => $data];
+        $event = self::send([
+            'timestamp' => $time,
+            'level' => 'error',
+            'platform' => 'php',
+            'message' => ['formatted' => 'The payment failed', 'params' => [$rows, ['a' => 'b'], ['c']]],
+            'exceptions' => [['type' => 'E', 'frames' => array_fill(0, 3, ['file' => 'a.php', 'line' => 1, 'in_app' => true, 'vars' => $data]), 'mechanism' => ['type' => 'a', 'data' => $data]]],
+            'contexts' => $five,
+            'breadcrumbs' => array_fill(0, 5, ['timestamp' => $time, 'message' => 'open', 'data' => $data]),
+            'user' => ['id' => '7', 'data' => $data],
+            'tags' => ['region' => 'mx'],
+            'extra' => $five,
+        ]);
+
+        self::assertGreaterThan(50, substr_count(self::json($event), Budget::TRUNCATED));
+        $values = [...array_intersect_key($event['contexts'], $five), ...array_column($event['breadcrumbs'], 'data'), ...array_column($event['exceptions'][0]['frames'], 'vars'), $event['exceptions'][0]['mechanism']['data'], $event['user']['data']];
+        self::assertCount(15, $values);
+        foreach ($values as $value) {
+            self::assertIsArray($value);
+            self::assertSame(array_keys($data), array_keys($value));
+        }
+        self::assertSame(array_keys($five), array_keys($event['extra']));
+        Schema::assertValidBatch([
+            'sent_at' => $time,
+            'sdk' => ['name' => 'mothtrap.php', 'version' => '1'],
+            'items' => [['type' => 'event', 'id' => '01234567-89ab-4cde-8f01-23456789abcd', 'data' => $event]],
+        ]);
+    }
+
+    public function test_a_large_value_does_not_remove_the_small_ones(): void
+    {
+        $row = [];
+        for ($index = 0; $index < 20; $index++) {
+            $row["line{$index}"] = str_repeat('item name ', 30);
+        }
+        $rows = array_fill(0, 100, $row);
+        $small = ['order_id' => 42, 'customer' => ['id' => 'c-17', 'plan' => 'pro']];
+        $order = ['id' => 42, 'state' => 'paid'];
+        $event = self::send(['extra' => ['rows' => $rows] + $small, 'contexts' => ['order' => $order]]);
+        self::assertStringContainsString(Budget::TRUNCATED, self::json($event['extra']['rows']));
+        self::assertSame($small, array_slice($event['extra'], 1));
+        self::assertSame($order, $event['contexts']['order']);
+
+        // The arguments of a call do not remove the data of the app.
+        $frame = ['file' => 'a.php', 'line' => 1, 'in_app' => true];
+        $vars = [['rows' => $rows], [$rows, 'ghp_' . self::SECRET . 'a1B2c3']];
+        $event = self::send(['exceptions' => [['type' => 'E', 'frames' => [$frame + ['vars' => $vars[0]], $frame + ['vars' => $vars[1]]]]], 'extra' => $small, 'contexts' => ['order' => $order]]);
+        self::assertStringContainsString(Budget::TRUNCATED, self::json($event['exceptions']));
+        self::assertStringNotContainsString(self::SECRET, self::json($event));
+        self::assertSame($small, $event['extra']);
+        self::assertSame($order, $event['contexts']['order']);
+
+        // The same applies to the fields of one context.
+        $fields = ['rows' => $rows, 'state' => 'paid', 'customer' => ['id' => 'c-17']];
+        foreach (['contexts', 'extra'] as $place) {
+            $value = self::send([$place => ['app' => $fields]])[$place]['app'];
+            self::assertSame(array_keys($fields), array_keys($value));
+            self::assertStringContainsString(Budget::TRUNCATED, self::json($value['rows']));
+            self::assertSame(array_slice($fields, 1), array_slice($value, 1));
+        }
+
+        // A large context does not remove the small values of "extra".
+        $event = self::send(['extra' => $small, 'contexts' => ['cart' => ['rows' => $rows], 'order' => $order]]);
+        self::assertStringContainsString(Budget::TRUNCATED, self::json($event['contexts']['cart']));
+        self::assertSame($small, $event['extra']);
+        self::assertSame($order, $event['contexts']['order']);
+    }
+
+    public function test_an_object_of_an_event_processor_has_its_secrets_filtered(): void
+    {
+        $transport = new MemoryTransport();
+        $client = new Client(new Options(['url' => 'https://errors.example.com', 'key' => 'mts_' . str_repeat('a', 32), 'transport' => $transport]));
+        $client->addEventProcessor(static fn(array $event): array => ['extra' => (object) ['token' => self::SECRET, 'plan' => 'pro'], 'contexts' => (object) ['app' => ['token' => self::SECRET]]] + $event);
+        $client->captureMessage('one');
+        $client->flush();
+
+        self::assertCount(1, $transport->events());
+        self::assertStringNotContainsString(self::SECRET, self::json($transport->events()));
+        self::assertStringContainsString('"token":"[Filtered]","plan":"pro"', self::json($transport->events()));
+    }
+
+    public function test_a_long_text_of_a_breadcrumb_keeps_its_start(): void
+    {
+        $columns = implode(', ', array_map(static fn(int $index): string => "`c{$index}` = ?", range(1, 2_000)));
+        $sql = "update `orders` set {$columns} where `id` = ?";
+        $log = 'The webhook sent ' . self::json(array_map(static fn(int $id): array => ['id' => $id, 'sku' => "A-{$id}", 'count' => 2], range(1, 400)));
+        foreach ([$sql, $log] as $text) {
+            $transport = new MemoryTransport();
+            $client = new Client(new Options(['url' => 'https://errors.example.com', 'key' => 'mts_' . str_repeat('a', 32), 'transport' => $transport]));
+            $client->addBreadcrumb($text, 'log');
+            $client->addBreadcrumb('short', 'log', data: ['text' => $text]);
+            $client->captureMessage('one');
+            $client->flush();
+            [$first, $second] = $transport->events()[0]['breadcrumbs'];
+
+            self::assertSame(substr($text, 0, 8_189) . '...', $first['message']);
+            self::assertSame(substr($text, 0, 1_021) . '...', $second['data']['text']);
+        }
+    }
+
+    public function test_the_end_of_a_long_key_tells_about_a_secret(): void
+    {
+        foreach ([195, 250, 1_100, 3_000] as $size) {
+            $key = str_repeat('a', $size) . '_password';
+            $object = new \stdClass();
+            $object->{$key} = self::SECRET;
+            $data = [$key => self::SECRET, 'row' => [$key => [self::SECRET]], 'object' => $object, 'plan' => 'pro'];
+            $event = self::send(['extra' => $data, 'contexts' => ['app' => $data], 'request' => ['url' => 'https://a.test/', 'body' => $data]]);
+
+            self::assertStringNotContainsString(self::SECRET, self::json($event));
+            foreach ([$event['extra'], $event['contexts']['app'], $event['request']['body']] as $value) {
+                self::assertSame([substr($key, 0, 197) . '...', 'row', 'object', 'plan'], array_keys($value));
+                self::assertSame('pro', $value['plan']);
+            }
+        }
+        // A long key with no word for a secret keeps its value.
+        self::assertSame([str_repeat('a', 197) . '...' => 'blue'], self::send(['extra' => [str_repeat('a', 300) => 'blue']])['extra']);
+    }
+
+    /**
+     * The key rules find a random value under "code" and "key", and in the object of a session.
+     *
+     * @return iterable<string, array{string, bool}>
+     */
+    public static function values(): iterable
+    {
+        $word = 'zq9XkT2mVbR7pLs4Wd8N';
+        foreach ([
+            $word, '4/0AX4XfWhzq9XkT2mVbR7', "1//0g{$word}", "M.C507_BAY.2.U.-{$word}", "0.AXoA{$word}.AgABAAEAAAD", "12|{$word}", "123456789:AA{$word}",
+            'base64:zq9X/kT2mVb+R7pLs4Wd8Nq1Zx3CzQ7Wm2Tk9Rb4Vx8=', 'zq9X/kT2mVb+R7pLs4Wd8Nq1Zx3C', 'qL9+/x7Zk3P/a8Vd1Tm2Yw==',
+        ] as $value) {
+            yield $value => [$value, true];
+        }
+        foreach ([
+            'E1234', '23000', 'hunter2', 'users.email_unique', 'products:123:price', '1.14.0-beta.2', 'uploads/aB3dE5fG7hJ9kL2mN4.jpg', 'App\\Http\\Controllers\\OrderV2Controller', 'es_MX',
+            '7c9e6679-7425-40de-944b-e07fc1f90ae7', 'orders:7c9e6679-7425-40de-944b-e07fc1f90ae7', '2026-12-28T10:00:00Z', '2026-12-28T10:00:00.123456+00:00', 'invoices/2026/Q4/final.pdf',
+        ] as $value) {
+            yield $value => [$value, false];
+        }
+    }
+
+    #[DataProvider('values')]
+    public function test_a_random_value_is_a_secret_under_some_names(string $value, bool $isSecret): void
+    {
+        $clean = $isSecret ? Scrubber::FILTERED : $value;
+        $scrubber = new Scrubber();
+        foreach (['code', 'key'] as $key) {
+            self::assertSame("failed {$key}={$clean} now", $scrubber->scrubText("failed {$key}={$value} now"));
+            self::assertSame("failed {$key}='{$clean}' now", $scrubber->scrubText("failed {$key}='{$value}' now"));
+            self::assertSame([$key => $clean], $scrubber->scrubTags([$key => $value]));
+        }
+        foreach ([
+            [['code' => $value, 'a' => [['key' => $value]]], ['code' => $clean, 'a' => [['key' => $clean]]]],
+            [['auth' => ['header' => $value]], ['auth' => ['header' => $clean]]],
+            [['session' => ['login_web_59ba36' => $value]], ['session' => ['login_web_59ba36' => $clean]]],
+            [['session' => ['a' => ['b' => $value]]], ['session' => ['a' => ['b' => $clean]]]],
+        ] as [$data, $expected]) {
+            self::assertSame($expected, $scrubber->scrubDeep($data));
+            self::assertSame($expected, $scrubber->scrubContexts($data));
+            foreach ([0, JSON_UNESCAPED_SLASHES] as $flags) {
+                self::assertSame($expected, json_decode($scrubber->scrubText((string) json_encode($data, $flags)), true));
+            }
+        }
+        self::assertSame(['session' => ['a' => $isSecret ? $clean : [$value]]], $scrubber->scrubDeep(['session' => ['a' => [$value]]]));
+    }
+
+    public function test_a_json_text_with_no_escapes_in_a_value_has_its_keys_filtered(): void
+    {
+        $scrubber = new Scrubber();
+        foreach (['', 'sent '] as $start) {
+            self::assertStringNotContainsString('hunter2', $scrubber->scrubText($start . '{\\"password\\":\\"{\\"user\\":\\"x\\",\\"token\\": \\"hunter2'));
+            self::assertSame($start . '{\\"password\\":\\"[Filtered]\\"password\\":\\"[Filtered]', $scrubber->scrubText($start . '{\\"password\\":\\"{\\"password\\":\\"hunter2'));
+        }
+    }
+
+    public function test_the_usual_fields_of_a_session_stay(): void
+    {
+        $word = 'zq9XkT2mVbR7pLs4Wd8N';
+        $payment = 'pi_3MtwBwLkdIwHu7ix28a3tqPa';
+        $data = [
+            'session' => ['user' => 'x', 'last_page' => '/cart/12', 'started_at' => '2026-12-28T10:00:00Z', 'payment_intent_id' => $payment, 'orderId' => $word, 'id' => null, 'cart' => [['payment_intent_id' => $payment, 'count' => 1]]],
+            'auth' => ['guard' => 'web', 'id' => 7],
+        ];
+        $scrubber = new Scrubber();
+
+        self::assertSame($data, $scrubber->scrubDeep($data));
+        self::assertSame($data, $scrubber->scrubContexts($data));
+        self::assertSame($data, json_decode($scrubber->scrubText(self::json($data)), true));
+        self::assertSame(['session' => array_fill_keys(['session_id', 'id', 'sid'], Scrubber::FILTERED)], $scrubber->scrubDeep(['session' => array_fill_keys(['session_id', 'id', 'sid'], $word)]));
+        self::assertSame(['session' => ['public_mark' => $word]], (new Scrubber([], ['public_mark']))->scrubDeep(['session' => ['public_mark' => $word]]));
     }
 
     public function test_the_data_of_the_request_does_not_use_the_limit_of_the_app(): void
