@@ -13,6 +13,7 @@ use Mothtrap\Scrub\Keys;
 use Mothtrap\Scrub\Rules;
 use Mothtrap\Scrub\Secret;
 use Mothtrap\Scrub\Text;
+use Mothtrap\Scrub\Words;
 use Throwable;
 
 /**
@@ -301,6 +302,20 @@ final class Scrubber
     public function scrubBody(string $body, bool $form = false): string
     {
         return $this->safeText($body, fn(): string => $this->input->body($body, $form));
+    }
+
+    /**
+     * True when a body has a word such as "password" after its cut. Each value of a
+     * form has a name, so the word tells nothing about the other values.
+     *
+     * @internal
+     */
+    public function hasSecretAfter(string $body, string $cut): bool
+    {
+        // [Filtered] can be longer than the secret. So the look starts before the cut.
+        $start = strlen($cut) - 64 - strlen(self::FILTERED) * substr_count($cut, self::FILTERED);
+
+        return ! Rules::hasOwnNames($body) && Words::hasSensitive(substr($body, max(0, $start)));
     }
 
     /**

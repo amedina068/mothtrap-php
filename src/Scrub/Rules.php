@@ -17,6 +17,16 @@ use Throwable;
  */
 final class Rules
 {
+    /** A body that is one URL. */
+    private const ONLY_URL = '~^\s*+[a-z][a-z0-9+.\-]*+://\S++\s*+$~iD';
+
+    /** A pair of JSON text and an XML element that have no secret after the rules. */
+    private const CLEAN_PAIR = '~(["\'])[^"\'\\\\]*+\1\s*+:\s*+["\']?\[Filtered\]["\']?~';
+
+    private const CLEAN_TAG = '~<[\w:.\-]++(?:\s[^<>]*+)?>\[Filtered\]</[\w:.\-]++\s*+>~';
+
+    private const ATTRIBUTES = '~<[\w:.\-]++\s[^<>]*+~';
+
     /** The key that is next to "code" in the answer of an OAuth server. */
     public const STATE = 'state';
 
@@ -247,7 +257,8 @@ final class Rules
     public function entry(string $key, mixed $value, string $parent = '', bool $hasState = false): mixed
     {
         Budget::take(strlen($key));
-        if (Budget::isOver()) {
+        // The rule for the key of a number is fast, so a number does not need the limit.
+        if (Budget::isOver() && ! is_int($value) && ! is_float($value)) {
             return self::isPlain($value) ? $value : Budget::TRUNCATED;
         }
         $rule = $this->rule($key, $parent);
@@ -405,19 +416,47 @@ final class Rules
             [$isValid, $value] = Json::decode($body);
             $json = $isValid ? Json::encode($this->keysAndNumbers($this->deep($value), '')) : null;
             if ($json === null) {
-                return $this->text(Json::keys($body, '', true, 0, $this));
+                $clean = $this->text(Json::keys($body, '', true, 0, $this));
+
+                return self::hasWord(self::CLEAN_PAIR, $clean) ? Scrubber::FILTERED : $clean;
             }
 
             // The body can have each line of a private key in its own string.
             return str_contains($json, 'PRIVATE KEY') ? Text::privateKeys($json) : $json;
         }
 
-        if (preg_match('~^\s*+[a-z][a-z0-9+.\-]*+://\S++\s*+$~iD', $body) === 1) {
+        if (preg_match(self::ONLY_URL, $body) === 1) {
             // The password can have "?" or "#", and only the rules for a text know its end.
             return $this->url($this->text($body));
         }
 
-        return $isForm || self::isPairs($body) ? $this->query($body) : $this->text($body);
+        $clean = $isForm || self::isPairs($body) ? $this->query($body) : $this->text($body);
+        if ($isForm || self::hasOwnNames($body)) {
+            return $clean;
+        }
+        if ($start !== '<') {
+            return Words::hasSensitive($body) ? Scrubber::FILTERED : $clean;
+        }
+        // The rules read the text of an XML element, but not its attributes.
+        $isRead = preg_match_all(self::ATTRIBUTES, $body, $tags);
+
+        return $isRead === false || self::hasWord(self::CLEAN_TAG, $clean) || Words::hasSensitive(implode(' ', $tags[0]))
+            ? Scrubber::FILTERED
+            : $clean;
+    }
+
+    /** True for a form and for a URL. There, the rules know the name of each value. */
+    public static function hasOwnNames(string $body): bool
+    {
+        return preg_match(self::ONLY_URL, $body) === 1 || (preg_match('~\s~', trim($body)) === 0 && self::isPairs($body));
+    }
+
+    /** True for a text with a sensitive word that is not the name of a filtered value. */
+    private static function hasWord(string $filtered, string $clean): bool
+    {
+        $rest = preg_replace($filtered, '', $clean);
+
+        return $rest === null || Words::hasSensitive($rest);
     }
 
     /**

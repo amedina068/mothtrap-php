@@ -665,10 +665,10 @@ final class ScrubberTest extends TestCase
 
     public function test_a_json_body_that_does_not_parse_has_its_sensitive_keys_filtered(): void
     {
-        $body = '{"user": "ana", "password" : "hun\\"ter2", "auth": {"token": "t1", "n": [1, "}"]}, "api_key": 42, "card": "4111111111111111", "client_secret": "s3cr';
+        $body = '{"user": "ana", "password" : "hun\\"ter2", "meta": {"token": "t1", "n": [1, "}"]}, "api_key": 42, "card": "4111111111111111", "client_secret": "s3cr';
 
         self::assertSame(
-            '{"user": "ana", "password" : "[Filtered]", "auth": {"token": "[Filtered]", "n": [1, "}"]}, "api_key": "[Filtered]", "card": "[Filtered]", "client_secret": "[Filtered]"',
+            '{"user": "ana", "password" : "[Filtered]", "meta": {"token": "[Filtered]", "n": [1, "}"]}, "api_key": "[Filtered]", "card": "[Filtered]", "client_secret": "[Filtered]"',
             (new Scrubber())->scrubBody($body),
         );
     }

@@ -73,7 +73,7 @@ These rules apply to each text of the event: messages, tags, the transaction, th
 - The login in a URL. In `scheme://user:password@host` the user stays. In `https://login@host` the full login becomes `[Filtered]`. If a token is in the place of the user, for example in `https://TOKEN:x-oauth-basic@github.com`, it also becomes `[Filtered]`. The password in `user:password@db.example.com` becomes `[Filtered]` too.
 - AWS access key ids, Stripe keys and webhook secrets, GitHub and GitLab tokens, and Slack tokens.
 - The secret in a webhook URL of Slack, Discord, Telegram, Zapier, Make, Microsoft Teams or Google Chat. This also applies in JSON text and when the URL is percent-encoded.
-- OpenAI, Anthropic and Google keys, the `base64:` key of Laravel, and private keys in PEM form.
+- OpenAI, Anthropic and Google keys, the `base64:` key of Laravel, and private keys in PEM form, also with no END line.
 - The value after a sensitive key: `key=value`, `"key": "value"`, `'password' => 'x'`, `<password>x</password>`, `--password=x` and `--password x`.
 - The value in `password: x`, when it looks like a secret. So `Invalid password: too short` stays.
 - The value of a placeholder with a sensitive name, for example `{password}`.
@@ -83,6 +83,10 @@ A source line keeps its code. The SDK filters the known tokens, the login in a U
 
 If PCRE stops at one of its limits, the whole text becomes `[Filtered: the SDK could not scrub this text]`. If a rule fails in another way, the text becomes `[Filtered]`. The event still goes out.
 
+## The body of a request
+
+The rules read JSON text, the fields of a form and the elements of XML. In another text body, for example CSV text, a secret can have a form that no rule reads. If such a body has a word such as `password`, the full body becomes `[Filtered]`. The scrubber also looks for the word in the part of the body that does not go out.
+
 ## The limit for one event
 
 Your app waits while the rules read an event, so the rules read a limited number of characters:
@@ -90,10 +94,11 @@ Your app waits while the rules read an event, so the rules read a limited number
 | Part | Limit |
 |---|---|
 | The data that your app gives | 200,000 characters |
-| The data of the request | 50,000 characters more |
+| The body of the request | 50,000 characters more |
+| The other data of the request, for example the headers | 30,000 characters more |
 | The long texts of a new breadcrumb | 12,000 characters |
 
-Some characters need more work, so each one counts more than one time: `@`, `:`, `=` and long groups of digits. A text that does not fit becomes `[Truncated]`. The message, the exceptions and the tags come first, and the breadcrumbs come last. The request has its own limit, so a client cannot use the limit of your app.
+Some characters need more work, so each one counts more than one time: `@`, `:`, `=` and long groups of digits. A text that does not fit becomes `[Truncated]`. The message, the exceptions and the tags come first, and the breadcrumbs come last. The request has its own limits, so a client cannot use the limit of your app.
 
 A usual event is far below the limits. The rules also stop after 0.5 seconds of processor time.
 
@@ -101,7 +106,7 @@ A usual event is far below the limits. The rules also stop after 0.5 seconds of 
 
 - A secret with no known form, for example `the password is x`.
 - A login with no scheme before a host with no dot, for example `admin:x@proxy`. In the user, the scrubber finds such a login.
-- A value in a table, for example in CSV text or in the `value` of an HTML field.
+- A value in a table that is not a request body, for example in CSV text or in the `value` of an HTML field.
 - An argument with no name in a command line, or a short option such as `-px`.
 - A token of less than 32 characters in a URL path.
 

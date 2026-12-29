@@ -30,8 +30,23 @@ final class Budget
     /** In seconds of processor time. A busy machine does not use them up. */
     public const SECONDS = 0.5;
 
-    /** A client writes the data of the request. So this data has its own limit, and it cannot use the limit of the app. */
-    private const REQUEST_SHARE = 0.25;
+    private const APP = 0;
+
+    private const REQUEST = 1;
+
+    private const BODY = 2;
+
+    /**
+     * A client writes the data of the request. So this data has its own limits, and it
+     * cannot use the limit of the app. The body has one limit. The URL, the query, the
+     * headers and the cookies have the other one, so they cannot use the limit of the body.
+     */
+    private const SHARES = [self::APP => 1.0, self::REQUEST => 0.15, self::BODY => 0.25];
+
+    /** Short texts have a little more space, so a few long texts do not remove all the data after them. */
+    private const SHORT = 512;
+
+    private const SHORT_SHARE = 1.125;
 
     /** Each text and each key has a fixed cost. */
     private const EACH = 32;
@@ -50,16 +65,16 @@ final class Budget
     /** Null outside a capture. Then there is no limit. */
     private static ?self $current = null;
 
-    private int $used = 0;
+    /** @var array<int, int> The characters that each part used. */
+    private array $used = [self::APP => 0, self::REQUEST => 0, self::BODY => 0];
 
-    private int $usedByRequest = 0;
+    /** The part of the event that the rules read now. */
+    private int $part = self::APP;
 
     /** The number of texts that became [Truncated]. */
     private int $refused = 0;
 
     private float $time = 0.0;
-
-    private bool $isRequest = false;
 
     /** True while the rules read a text. They also call themselves for the parts of the text. */
     private bool $isReading = false;
@@ -117,15 +132,40 @@ final class Budget
      */
     public static function forRequest(callable $work): mixed
     {
+        return self::forPart(self::REQUEST, $work);
+    }
+
+    /**
+     * Does work on the body of the request, with the limit for this data.
+     *
+     * @template T
+     *
+     * @param  callable(): T  $work
+     * @return T
+     */
+    public static function forBody(callable $work): mixed
+    {
+        return self::forPart(self::BODY, $work);
+    }
+
+    /**
+     * @template T
+     *
+     * @param  callable(): T  $work
+     * @return T
+     */
+    private static function forPart(int $part, callable $work): mixed
+    {
         $budget = self::$current;
         if ($budget === null) {
             return $work();
         }
-        $budget->isRequest = true;
+        $outer = $budget->part;
+        $budget->part = $part;
         try {
             return $work();
         } finally {
-            $budget->isRequest = false;
+            $budget->part = $outer;
         }
     }
 
@@ -143,7 +183,7 @@ final class Budget
     /** True when the parts that can wait must wait. */
     public static function isLow(): bool
     {
-        return self::$current !== null && (self::$current->used > self::$current->size / 4 || self::$current->time > self::$seconds / 4);
+        return self::$current !== null && (self::$current->used[self::APP] > self::$current->size / 4 || self::$current->time > self::$seconds / 4);
     }
 
     /** Takes the characters of a key. */
@@ -190,20 +230,14 @@ final class Budget
 
     private function add(int $size): void
     {
-        if ($this->isRequest) {
-            $this->usedByRequest += $size;
-        } else {
-            $this->used += $size;
-        }
+        $this->used[$this->part] += $size;
     }
 
     private function hasSpace(int $size): bool
     {
-        $limit = $this->size * ($this->canUseAll ? 1.0 : 0.5);
+        $limit = $this->size * self::SHARES[$this->part] * ($this->canUseAll ? 1.0 : 0.5) * ($size <= self::SHORT ? self::SHORT_SHARE : 1.0);
 
-        return $this->time <= self::$seconds && ($this->isRequest
-            ? $this->usedByRequest + $size <= $limit * self::REQUEST_SHARE
-            : $this->used + $size <= $limit);
+        return $this->time <= self::$seconds && $this->used[$this->part] + $size <= $limit;
     }
 
     private static function now(): float

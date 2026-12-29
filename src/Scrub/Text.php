@@ -73,16 +73,27 @@ final class Text
     /** The line after the body of a private key. */
     private const KEY_LINE = '~-----(?:END ' . self::KEY_NAME . '|BEGIN )~';
 
-    /** A line end in a text and in JSON text, where each line can also be a string. */
-    private const KEY_BREAK = '(?:[\s"\',]|\\\\++[nr"])';
+    private const KEY_HEADER = '(?i:proc-type|dek-info|version|comment|hash|charset|messageid):';
 
     /**
-     * The first characters of the body of a private key. Lines such as "Proc-Type: 4,ENCRYPTED"
-     * and "Comment: x" can come before the body.
+     * The first characters of the body of a private key with no END line. The lines of an
+     * encrypted key and of a PGP key can come before the body, for example
+     * "DEK-Info: AES-256-CBC,0A1B". In code and in JSON text, each line can be a string.
      */
-    private const KEY_BODY = '~^(?:[^\-]{0,64}?[A-Za-z0-9+/=]{16}|[ \t\r]*+(?:\n|\\\\++n)\s*+[A-Za-z0-9+/=]{4}'
-        . '|' . self::KEY_BREAK . '++(?:Proc-Type|DEK-Info|Version|Comment|MessageID|Hash|Charset):'
-        . '|(?:' . self::KEY_BREAK . '++[A-Za-z][A-Za-z0-9\-]{0,40}: [^\n\\\\]{0,200}){1,10}' . self::KEY_BREAK . '++[A-Za-z0-9+/=]{16})~';
+    private const KEY_BODY = '~^(?:[\s:;,"\'`+>|*#]|\\\\++[nr])*+(?:'
+        . '(?:' . self::KEY_HEADER . '(?s:.*?)(?<![A-Za-z0-9+/=]))?[A-Za-z0-9+/=]{16,}+(?!:)'
+        // A size limit can cut the body after some characters.
+        . '|(?:' . self::KEY_HEADER . '(?s:.*)(?:[\n\r]|\\\\++[nr]))?[A-Za-z0-9+/=]++(?:\.\.\.|…)$'
+        . '|(?<=[nr\s])[A-Za-z0-9+/=]{4,}+(?:\\\\++[nr]|[\s"\'])*+$)~D';
+
+    /**
+     * Each line can have other text before the key, for example the time of a log. A part
+     * of a key is a long word with a capital, a small letter and a digit. A path such as
+     * "/etc/ssl/private/server" is not a part of a key.
+     */
+    private const KEY_WORD = '~(?<![A-Za-z0-9+/=])(?!/)(?=[a-z0-9+/=]*+[A-Z])(?=[A-Z0-9+/=]*+[a-z])(?=[A-Za-z+/=]*+[0-9])[A-Za-z0-9+/=]{16}'
+        . '|(?<![A-Za-z0-9+])(?=[a-z0-9+]*+[A-Z])(?=[A-Z0-9+]*+[a-z])(?=[A-Za-z+]*+[0-9])[A-Za-z0-9+]{16}'
+        . '|[A-Za-z0-9+]{40}~';
 
     private const UUID = '~^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$~iD';
 
@@ -227,8 +238,9 @@ final class Text
                 $end = $lineEnd;
             } else {
                 $end = $hasLine ? $line[0][1] : $length;
+                $key = substr($text, $body, $end - $body);
                 // PCRE can stop at one of its limits. Then the text is a key.
-                if (preg_match(self::KEY_BODY, substr($text, $body, $end - $body)) === 0) {
+                if (preg_match(self::KEY_BODY, $key) === 0 && preg_match(self::KEY_WORD, $key) === 0) {
                     $start = $body;
 
                     continue;

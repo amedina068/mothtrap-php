@@ -1257,7 +1257,7 @@ final class Client
             $event['breadcrumbs'] = $crumbs;
         }
         if (is_array($event['request'] ?? null) && array_key_exists('body', $event['request'])) {
-            $event['request']['body'] = Budget::forRequest(static fn(): mixed => Serializer::value($event['request']['body'], scrubber: $scrubber));
+            $event['request']['body'] = RequestCollector::cutBody($event['request']['body'], $scrubber);
         }
         foreach (['transaction' => 200, 'logger' => 64, 'environment' => 64, 'release' => 200, 'dist' => 64, 'server_name' => 256] as $field => $max) {
             if (isset($event[$field]) && is_string($event[$field])) {
@@ -1376,7 +1376,7 @@ final class Client
             }
         }
 
-        // A client writes this data, so it comes last and has its own limit.
+        // A client writes this data, so it comes last and has its own limits.
         $event = Budget::forRequest(static fn(): array => EventArray::mapKey($event, 'request', static function (array $request) use ($scrubber, $transaction): array {
             $form = false;
             $headers = is_array($request['headers'] ?? null) ? $request['headers'] : [];
@@ -1385,14 +1385,13 @@ final class Client
                     $form = str_starts_with(strtolower(trim($value)), 'application/x-www-form-urlencoded');
                 }
             }
-            foreach (['query', 'body', 'headers', 'env', 'cookies'] as $field) {
+            foreach (['query', 'headers', 'env', 'cookies'] as $field) {
                 $value = $request[$field] ?? null;
                 if ($value === null) {
                     continue;
                 }
                 $request[$field] = match (true) {
                     $field === 'query' && is_string($value) => $scrubber->scrubQueryString($value),
-                    $field === 'body' && is_string($value) => $scrubber->scrubBody($value, $form),
                     $field === 'headers' && is_array($value) => $scrubber->scrubHeaders($value),
                     $field === 'cookies' && is_array($value) => array_map(static fn(mixed $cookie): mixed => $cookie === '' ? $cookie : Scrubber::FILTERED, $value),
                     default => $scrubber->scrubInput($value),
@@ -1400,6 +1399,10 @@ final class Client
             }
             if (is_string($request['url'] ?? null)) {
                 $request['url'] = $scrubber->scrubUrl($request['url'], $transaction);
+            }
+            $body = $request['body'] ?? null;
+            if ($body !== null) {
+                $request['body'] = Budget::forBody(static fn(): mixed => is_string($body) ? $scrubber->scrubBody($body, $form) : $scrubber->scrubInput($body));
             }
 
             return $request;

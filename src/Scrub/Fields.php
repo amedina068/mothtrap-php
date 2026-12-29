@@ -717,8 +717,9 @@ final class Fields
         if ($header !== null) {
             return $this->replace($header[0], $this->cutEnd($key, $header[1]) ?? $header[1]);
         }
-        // The port of a host: "http://my-secret:8200/v1".
-        if ($key->before === '/' || $key->before === '@' || $at < $this->clear) {
+        // The port of a host: "http://my-secret:8200/v1". But "/prod/db/password: x" is a setting.
+        $isPort = ($key->before === '/' || $key->before === '@') && preg_match('~^:[0-9]{1,5}(?!\w)~', $bytes->part($at - 1, $at + 6)) === 1;
+        if ($isPort || $at < $this->clear) {
             return null;
         }
         $isStrong = $this->rules->isStrong($key->name);
@@ -1229,6 +1230,12 @@ final class Fields
         return $edits->finish();
     }
 
+    /** "--key x" and "--code x" are usual options. "--clave x" is a password. */
+    private static function isSecretOption(string $name, Secret $secret): bool
+    {
+        return $secret !== Secret::No && ($secret !== Secret::Common || preg_match('~clave]?$~iD', $name) === 1);
+    }
+
     /**
      * Filters the value of a command option with a sensitive name: "--password x".
      * The rule for key=value reads "--password=x". A text about an option stays,
@@ -1252,7 +1259,7 @@ final class Fields
             $before = $bytes->at($start - 3);
             $quote = $before === '"' || $before === "'" ? $before : '';
             if (($before !== '' && $quote === '' && str_contains(self::NAME, $before)) || $name === '' || str_contains('.:', $name[-1])
-                || in_array($rules->textRule($name), [Secret::No, Secret::Common], true)) {
+                || ! self::isSecretOption($name, $rules->textRule($name))) {
                 continue;
             }
             if ($quote !== '' && $bytes->at($index) === '=') {
@@ -1270,7 +1277,9 @@ final class Fields
                 continue;
             }
             $from = $index + ($quote !== '' && $bytes->at($index) === $quote ? 1 : 0);
-            $space = $bytes->run($from, Source::SPACE);
+            // "--password=>x" also has a value.
+            $sign = $bytes->part($from, $from + 2) === '=>' ? 2 : 0;
+            $space = $sign + $bytes->run($from + $sign, Source::SPACE);
             $at = $from + $space;
             if ($space === 0 || $bytes->at($at) === '-') {
                 continue;

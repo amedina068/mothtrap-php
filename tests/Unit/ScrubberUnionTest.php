@@ -164,6 +164,15 @@ final class ScrubberUnionTest extends TestCase
         self::assertStringContainsString(Budget::TRUNCATED, self::json($event));
         self::assertStringNotContainsString(self::SECRET, self::json($event));
 
+        // Long texts leave some space for the short texts after them.
+        $event = self::send(['extra' => ['a' => array_fill(0, 90, str_repeat('The user opened the cart. ', 200)), 'plan' => 'pro']]);
+        self::assertSame(Budget::TRUNCATED, $event['extra']['a'][89]);
+        self::assertSame('pro', $event['extra']['plan']);
+
+        // A number has no text to read, so it stays after the limit. The rules for its key still apply.
+        $event = self::send(['extra' => ['a' => $rows, 'b' => ['c' => $rows]], 'contexts' => ['app' => ['rows' => $rows, 'own' => 1, 'rate' => 0.5, 'pin' => 4821]]]);
+        self::assertSame(['own' => 1, 'rate' => 0.5, 'pin' => Scrubber::FILTERED], array_slice($event['contexts']['app'], 1));
+
         // The next event has its own limit.
         self::assertSame(['a' => 'text'], self::send(['extra' => ['a' => 'text']])['extra']);
     }
@@ -216,6 +225,82 @@ final class ScrubberUnionTest extends TestCase
                 }
             }
         }
+    }
+
+    /**
+     * @return iterable<string, array{string}>
+     */
+    public static function keysWithOtherText(): iterable
+    {
+        $lines = ['-----BEGIN RSA PRIVATE KEY-----', 'proc-type: 4,encrypted', '', 'MIIEowIBAAKCAQEA' . self::SECRET, 'x' . self::SECRET];
+        $join = static fn(string $before, string $after, string $glue = "\n"): string => implode($glue, array_map(static fn(string $line): string => $before . $line . $after, $lines));
+
+        yield 'the time of a log' => [$join('2026-12-28 10:00:00 INFO ', '')];
+        yield 'a quote' => [$join('> ', '')];
+        yield 'strings in code' => [$join("'", "\\n'", " +\n")];
+        yield 'strings of a list' => ["[\n" . $join("  '", "'", ",\n")];
+        yield 'a header in lower case' => [$join('', '')];
+        yield 'one line' => [$join('', '', ' ')];
+        yield 'a key that a limit cut' => ["-----BEGIN PRIVATE KEY-----\n" . substr(self::SECRET, 0, 9) . '...'];
+    }
+
+    #[DataProvider('keysWithOtherText')]
+    public function test_a_private_key_with_no_end_line_stays_in_the_app(string $text): void
+    {
+        $event = self::json(self::send(['message' => ['formatted' => $text], 'extra' => ['a' => $text], 'request' => ['body' => $text]]));
+
+        self::assertStringNotContainsString(substr(self::SECRET, 0, 9), $event);
+        self::assertStringNotContainsString('MIIE', $event);
+    }
+
+    public function test_a_text_about_the_start_line_of_a_private_key_stays(): void
+    {
+        foreach ([
+            'The file must start with -----BEGIN PRIVATE KEY-----. Look at /etc/ssl/private/Key01.pem',
+            'No -----BEGIN PRIVATE KEY----- line: the file is empty',
+            'InvalidArgumentException: -----BEGIN PRIVATE KEY----- in OpenSslKeyReaderException',
+        ] as $text) {
+            self::assertSame(['a' => $text], self::send(['extra' => ['a' => $text]])['extra']);
+        }
+    }
+
+    public function test_a_name_with_a_path_or_an_option_has_its_value_filtered(): void
+    {
+        $scrubber = new Scrubber();
+        foreach (['/prod/db/password: ', 'config/passphrase: ', '@refreshToken: ', '/db/password:', '--password=>', '--clave ', '--user[clave] '] as $name) {
+            self::assertSame("No {$name}[Filtered] here", $scrubber->scrubText("No {$name}" . self::SECRET . ' here'));
+        }
+        foreach (['GET http://my-secret:8200/v1', 'http://a-token:80', '/password: Required'] as $text) {
+            self::assertSame($text, $scrubber->scrubText($text));
+        }
+    }
+
+    public function test_a_word_in_any_part_of_a_text_body_filters_the_body(): void
+    {
+        foreach (["bob x1\n", "<a>bob x1</a>\n", "[bob, x1]\n", "{bob: x1}\n", "{\"a\": \"x1\"\n"] as $start) {
+            foreach ([10, 68, 69, 70, 100, 1_000] as $count) {
+                $text = $start . str_repeat("a line of text\n", $count);
+                self::assertSame('[Filtered]', self::send(['request' => ['body' => $text . 'the password is above']])['request']['body'], "{$start} {$count}");
+                self::assertStringStartsWith($start, self::send(['request' => ['body' => $text]])['request']['body']);
+            }
+        }
+        $form = implode('&', array_map(static fn(int $index): string => "a{$index}=text", range(0, 500))) . '&password=x';
+        self::assertStringStartsWith('a0=text&a1=text', self::send(['request' => ['body' => $form, 'headers' => self::FORM]])['request']['body']);
+    }
+
+    public function test_the_headers_and_the_body_have_their_own_limits(): void
+    {
+        $marks = str_repeat('@:', 512);
+        $request = ['url' => 'https://a.test/x', 'headers' => ['Accept' => 'a/b'], 'body' => ['plan' => 'pro']];
+
+        $event = self::send(['request' => ['headers' => array_fill_keys(['User-Agent', 'Referer', 'Origin', 'X-A', 'X-B', 'X-C'], str_repeat($marks, 14))] + $request]);
+        self::assertSame(['plan' => 'pro'], $event['request']['body']);
+        self::assertContains('[Truncated]', $event['request']['headers']);
+
+        $event = self::send(['request' => ['body' => array_fill_keys(array_map(static fn(int $index): string => "k{$index}", range(1, 100)), $marks)] + $request]);
+        self::assertSame(['Accept' => 'a/b'], $event['request']['headers']);
+        self::assertSame('https://a.test/x', $event['request']['url']);
+        self::assertContains('[Truncated]', $event['request']['body']);
     }
 
     public function test_the_source_does_not_need_an_optional_extension(): void

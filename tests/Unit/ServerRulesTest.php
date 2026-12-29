@@ -27,6 +27,7 @@ final class ServerRulesTest extends TestCase
         'a secret name at each depth' => 'The SDK keeps 3 levels of the extra data. The other levels become [Truncated].',
         'JSON text: a name that tells about a secret and holds none' => 'The SDK cuts a text of the extra data at 1024 characters.',
         'the number of a phone stays' => 'Version 0.9.0 filtered each number with 13 to 19 digits and a correct check digit.',
+        'a text that is not JSON and not a form stays' => 'The text has a sensitive word, and no rule knows its form. See Rules::body().',
         'the value of a very long secret name is a secret' => 'The SDK cuts a key at 200 characters.',
     ];
 
@@ -122,6 +123,11 @@ final class ServerRulesTest extends TestCase
         $expected = self::withoutEmails($case['expected'], $case['place']);
         // An array of PHP has no empty object, so "{}" is "[]" here.
         $actual = self::throughTheClient($case['place'], $case['input'], $case['route'] ?? null);
+        if (isset(self::DIFFERENCES[$case['name']]) && $case['place'] === 'request.data') {
+            self::assertSame(Scrubber::FILTERED, $actual);
+
+            return;
+        }
         if (! isset(self::DIFFERENCES[$case['name']]) || $case['place'] !== 'extra') {
             self::assertSame($expected, $actual);
 
@@ -147,7 +153,7 @@ final class ServerRulesTest extends TestCase
         }
 
         self::assertSame([], array_values(array_diff(array_keys(self::DIFFERENCES), $names)));
-        self::assertCount(343, $names);
+        self::assertCount(377, $names);
     }
 
     public function test_a_short_word_in_a_usual_word_is_not_a_secret(): void
@@ -265,7 +271,7 @@ final class ServerRulesTest extends TestCase
         $scrubber = new Scrubber();
         $parts = [
             'password=', "password='a'b", "password='a'\\''b", 'token: ', '(token)=(', '{"password":', '[', '{"a":"', '\\"', '--token ', "'--token=", '<password>', '4 ', '4111 ', 'a:b@', '@', 'https://a:b@', '%40', 'code=1&',
-            '&', '=', 'https://hooks.slack.com/services/', 'hook.a.', 'discord.com/api/webhooks/1/a ', 'AKIA', 'eyJ', 'eyJa.', '-----BEGIN PRIVATE KEY-----', "\u{e9}", 'cookie: a=b; ',
+            '&', '=', 'https://hooks.slack.com/services/', 'hook.a.', 'discord.com/api/webhooks/1/a ', 'AKIA', 'eyJ', 'eyJa.', '-----BEGIN PRIVATE KEY-----', '-----BEGIN PRIVATE KEY-----comment:' . str_repeat('aA', 5_000), "\u{e9}", 'cookie: a=b; ',
         ];
         foreach ($parts as $part) {
             $ratios = [];

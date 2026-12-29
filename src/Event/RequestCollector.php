@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Mothtrap\Event;
 
 use Mothtrap\Options;
+use Mothtrap\Scrub\Budget;
 use Mothtrap\Scrubber;
 use Mothtrap\Serializer;
 
@@ -86,7 +87,7 @@ final class RequestCollector
         foreach ($headers as $name => $value) {
             $lower = strtolower($name);
             if (in_array($lower, $allowed, true)) {
-                $out[self::headerCase($lower)] = Serializer::cut($value, 1024, $this->scrubber);
+                $out[self::headerCase($lower)] = Budget::forRequest(fn(): string => Serializer::cut($value, 1024, $this->scrubber));
             }
         }
 
@@ -105,7 +106,9 @@ final class RequestCollector
     public function queryData(array $query): array
     {
         $out = [];
-        $this->flattenQuery($query, '', 1, $out);
+        Budget::forRequest(function () use ($query, &$out): void {
+            $this->flattenQuery($query, '', 1, $out);
+        });
 
         return $out;
     }
@@ -160,7 +163,7 @@ final class RequestCollector
             return [null, 'too_large'];
         }
         if ($isForm) {
-            return $post === [] ? [null, null] : [Serializer::value($post, scrubber: $this->scrubber), null];
+            return $post === [] ? [null, null] : [self::cutBody($post, $this->scrubber), null];
         }
         if ($isJson && $readBody !== null) {
             $raw = $readBody();
@@ -169,13 +172,29 @@ final class RequestCollector
             }
             $decoded = json_decode($raw, true);
             if (is_array($decoded)) {
-                return [Serializer::value($decoded, scrubber: $this->scrubber), null];
+                return [self::cutBody($decoded, $this->scrubber), null];
             }
 
-            return [Serializer::cut($raw, 1024, $this->scrubber), null];
+            return [self::cutBody($raw, $this->scrubber), null];
         }
 
         return [null, 'not_read'];
+    }
+
+    /**
+     * Cuts a body to the size limits. A text can have a secret in a form that no rule
+     * reads, and the word that tells about it after the cut. So the scrubber also looks
+     * for such a word in the part that does not go out.
+     *
+     * @internal
+     */
+    public static function cutBody(mixed $body, ?Scrubber $scrubber): mixed
+    {
+        $cut = Budget::forBody(static fn(): mixed => Serializer::value($body, scrubber: $scrubber));
+
+        return $scrubber !== null && is_string($body) && is_string($cut) && $cut !== $body && $cut !== Serializer::TRUNCATED && $scrubber->hasSecretAfter($body, $cut)
+            ? Scrubber::FILTERED
+            : $cut;
     }
 
     /**

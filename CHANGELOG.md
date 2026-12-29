@@ -8,13 +8,15 @@ All notable changes to `mothtrap/mothtrap-php` (formerly `rustybar/rustybar-php`
 
 - The secret in the webhook URL of Slack, Discord, Telegram, Zapier, Make or Microsoft Teams could go out in a message or in a URL. It is now `[Filtered]`. This also applies to `sig`, `key` and `token` in the URL of a Microsoft Teams workflow or of Google Chat, when JSON text has `\u0026` in place of `&`.
 - The scrubber finds more secrets in a text: GitLab tokens, the token of a Telegram bot, `Key (token)=(x)` in the message of a database, a short value in a header such as `X-Api-Key: k1`, and all the cookies of a `Cookie` header.
+- A private key with no END line is now `[Filtered]` also when other text is between its lines, for example the time of a log. A text that only names the BEGIN line stays.
+- If a request body is text in a form that no rule reads, for example CSV text, and it has a word such as `password`, the full body becomes `[Filtered]`.
 
 ### Changed
 
 - The scrubber now has the rules of the Mothtrap server. The tests run the cases of the server. The rules of version 0.9.0 that find more secrets stay.
 - More data that is no secret stays: `true`, `null` and empty values, `token_type: "bearer"`, `max_tokens: 4096`, `session_driver: "redis"`, `code` and `key` in the data that your app writes when the value is no random text.
 - An object with the name `auth` or `session` keeps its fields. Only its sensitive fields become `[Filtered]`. Before, the full object became `[Filtered]`.
-- **An event with very much text now has a limit.** The rules read about 200,000 characters of an event, 50,000 more of its request, and 12,000 of the long texts in a new breadcrumb. A text that does not fit becomes `[Truncated]`. Before, an event with many long texts could use some seconds of a request.
+- **An event with very much text now has a limit.** The rules read about 200,000 characters of an event, 50,000 more of its request body, 30,000 more of the other data of its request, and 12,000 of the long texts in a new breadcrumb. A text that does not fit becomes `[Truncated]`. Before, an event with many long texts could use some seconds of a request.
 - If a rule fails, the text becomes `[Filtered]`, and the event still goes out.
 - An email address in a text still becomes `[Filtered]`. In the user, it still stays.
 - A value in quotes keeps its quotes, for example `--token='[Filtered]'`.
