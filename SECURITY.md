@@ -24,6 +24,6 @@ One person maintains this project, so answers are not immediate. The maintainer 
 ## How the SDK protects data
 
 - The key goes only into the `Authorization` header. The SDK needs `https://` for a public host, and it does not follow a redirect.
-- The output of `var_dump()`, `print_r()` and `dd()` does not show the key of the options.
+- The output of `var_dump()`, `print_r()` and `json_encode()` does not show the key of the options.
 - By default, the SDK sends no cookies, no `Authorization` header, no request body and no arguments of the calls. It sends the IP address of the visitor and the user fields that your app gives.
 - The scrubber removes secrets before the event leaves the app. See [Privacy](docs/privacy.md).
