@@ -282,8 +282,7 @@ final class Options implements \JsonSerializable
     }
 
     /**
-     * The options for var_dump(), print_r() and dd(). The key is hidden
-     * (audit P6).
+     * The options for var_dump() and print_r(). The key is hidden (audit P6).
      *
      * @return array<string, mixed>
      */

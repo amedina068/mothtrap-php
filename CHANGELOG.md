@@ -301,7 +301,7 @@ This release fixes the PHP findings of the SDK security audit of 2026-12-16.
 - A nested query parameter keeps its key name, for example `user[password]`, so the scrubber filters it (audit P2).
 - The `Referer` and `Origin` headers get the URL rules. `X-Forwarded-For` needs `send_user_ip` or its name in `request_headers` (audit P3).
 - The URL must start with `https://`, or `http://` for `localhost`, `127.0.0.1`, `::1` and `*.test`. A URL with user info is not valid. If the URL is not valid, the SDK logs one error and turns off. The curl client accepts only HTTP and HTTPS, and the stream client refuses other schemes (audit P7).
-- `var_dump()`, `print_r()`, `dd()` and `json_encode()` of the options hide the key. The serializer shows the client, the options and the transport as their class name. The options and the HTTP headers are `#[\SensitiveParameter]` (audit P6).
+- `var_dump()`, `print_r()` and `json_encode()` of the options hide the key. The serializer shows the client, the options and the transport as their class name. The options and the HTTP headers are `#[\SensitiveParameter]` (audit P6).
 - The serializer reads an Eloquent model through its attributes, with no hidden attribute. It does not call `jsonSerialize()` on a `Countable` object with more than 100 items, or on any object for a fatal error at shutdown (audit P8).
 - A breadcrumb keeps a serialized copy of its data (audit P9).
 - A capture inside `before_send`, a processor or a log handler is dropped, so it does not recurse (audit P10).
